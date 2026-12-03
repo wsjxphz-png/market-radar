@@ -785,7 +785,7 @@ def main():
     fetch_social()
     fetch_margin()
     fetch_qvix()
-    fetch_new_funds()
+    # fetch_new_funds() 抓的新基金数据目前没有任何面板/信号读取，不再在初始化时抓。
     fetch_sectors()
 
 

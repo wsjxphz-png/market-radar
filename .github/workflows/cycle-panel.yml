@@ -75,6 +75,9 @@ jobs:
           git fetch origin main
           git checkout origin/main -- cache/last_push.json cache/panel_state.json 2>/dev/null || true
 
+      - name: 清理历史遗留缓存（生产代码不读）
+        run: python cleanup_cache.py
+
       - name: 安装依赖
         run: pip install -r requirements.txt
 

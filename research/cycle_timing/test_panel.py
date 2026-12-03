@@ -717,6 +717,18 @@ def test_parse_pbc_social_periods():
         assert got == expected, (html, got)
 
 
+def test_cleanup_cache_only_removes_allowlisted(tmp_path, monkeypatch):
+    import cleanup_cache
+    monkeypatch.setattr(cleanup_cache, "CACHE", tmp_path)
+    (tmp_path / "all_a_pb.csv").write_text("x")
+    (tmp_path / "index_hs300.csv").write_text("x")
+    (tmp_path / "unknown.csv").write_text("x")
+    assert cleanup_cache.main() == 0
+    assert not (tmp_path / "all_a_pb.csv").exists()
+    assert (tmp_path / "index_hs300.csv").exists()
+    assert (tmp_path / "unknown.csv").exists()
+
+
 def test_compute_iv_proxy_interpolates_30d():
     import download_data as dd
     df = pd.DataFrame({
