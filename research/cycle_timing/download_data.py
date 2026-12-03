@@ -711,6 +711,7 @@ def update_qvix():
             if v is not None:
                 rows.append({"date": d, "qvix": v, "source": "iv_proxy"})
         if rows:
+            print(f"  QVIX proxy filled {len(rows)} days")
             merged = pd.concat([merged, pd.DataFrame(rows)]).drop_duplicates("date", keep="last")
     out = merged.sort_values("date").reset_index(drop=True)
     _replace(path, out[["date", "qvix", "source"]])

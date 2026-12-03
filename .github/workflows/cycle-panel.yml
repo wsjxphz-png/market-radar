@@ -18,6 +18,10 @@ on:
         description: 强制推送（忽略“今天已推送”标记，调试用）
         type: boolean
         default: false
+      dry_run:
+        description: 只刷新/生成，不推送（生产数据源连通性测试）
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -76,7 +80,9 @@ jobs:
 
       - name: 刷新数据、生成面板并推送
         run: |
-          if [ "${{ inputs.force }}" = "true" ]; then
+          if [ "${{ inputs.dry_run }}" = "true" ]; then
+            python run_daily.py --no-push
+          elif [ "${{ inputs.force }}" = "true" ]; then
             python run_daily.py --force
           else
             python run_daily.py
