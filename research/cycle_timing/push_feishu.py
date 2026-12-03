@@ -278,17 +278,25 @@ def _huijin_lines(h) -> list[str]:
         L.append("· 底仓数据未准备好（data/huijin_baseline.csv 缺失）")
         L.append("")
         return L
-    L.append(f"估算持仓 {h.est_value:,.0f} 亿元（占{h.n_funds}只宽基ETF规模 {h.nt_share:.1%}）；"
-             f"较前一日 {h.day_change:+,.0f} 亿元（份额效应 {h.share_effect:+,.0f}，"
+    L.append(f"估算持仓 {h.est_value:,.0f} 亿元（估算份额 {h.est_shares_total/1e8:,.1f} 亿份 × 收盘价；"
+             f"占{h.n_funds}只宽基ETF规模 {h.nt_share:.1%}）；较前一日 {h.day_change:+,.0f} 亿元"
+             f"（份额效应 {h.share_effect:+,.0f}，约占前一日 {h.share_effect_pct:.2%}；"
              f"价格效应 {h.price_effect:+,.0f}）。")
     L.append(f"{h.n_funds}只总规模 {h.total_scale:,.0f} 亿元；当日一级净申赎 {h.flow_today:+,.0f} 亿元"
-             f"（沪市 {h.flow_sh_today:+,.0f} / 深市 {h.flow_sz_today:+,.0f}）。")
+             f"（沪市 {h.n_sh}只 {h.flow_sh_today:+,.0f} / 深市 {h.n_sz}只 {h.flow_sz_today:+,.0f}）；"
+             f"份额已披露至 {h.date.date()}。")
     rank_txt = f"净赎回第{h.rank_105}" if h.rank_105 else "净申购"
-    L.append(f"近105个交易日：{rank_txt}；日均绝对额 {h.avg_abs_105:.0f} 亿元；"
-             f"单日净赎回超100亿元 {h.days_over_100} 天。")
-    L.append(f"7月以来净申购 {h.flow_since_july:+,.0f} 亿元；近20日 {h.flow_20d:+,.0f} 亿元。")
-    dirs = "、".join(f"{name} {_amt(v)} 亿元" for name, v in h.by_index_5d[:5])
+    ratio_txt = f"，今日为日均的 {h.ratio_today_avg:+.2f} 倍" if h.ratio_today_avg is not None else ""
+    L.append(f"近105个交易日：{rank_txt}；日均净额 {h.avg_net_105:.0f} 亿元{ratio_txt}；"
+             f"日均绝对额 {h.avg_abs_105:.0f} 亿元；单日净赎回超100亿元 {h.days_over_100} 天。")
+    L.append(f"7月以来净申购 {h.flow_since_july:+,.0f} 亿元"
+             f"（宽基 {h.flow_since_july_broad:+,.0f}、成长 {h.flow_since_july_growth:+,.0f}）；"
+             f"近20日 {h.flow_20d:+,.0f} 亿元。")
+    since_dirs = "、".join(f"{name} {_amt(v)}" for name, v in h.flow_since_july_by_index)
+    L.append(f"7月以来分指数：{since_dirs}。")
+    dirs = "、".join(f"{name} {_amt(v)} 亿元" for name, v in h.by_index_5d)
     L.append(f"近5日加仓方向：{dirs}。")
+    L.append("定性：保守（当前）｜中性（+汇金资管单一资管计划）｜激进（+国新/诚通，未纳入）。")
     L.append(f"口径：{h.quality}（{h.n_funds}只，{h.n_with_baseline}只有汇金底仓）；"
              f"底仓锚 {h.anchor_date}。")
     for note in h.notes[1:]:

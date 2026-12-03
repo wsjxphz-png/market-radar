@@ -151,21 +151,25 @@ def _huijin_html(h) -> str:
         f"<td class='num'>{f.est_value:,.1f}</td>"
         f"<td class='num {cls_sign(f.day_change)}'>{f.day_change:+,.1f}</td></tr>"
         for f in h.funds)
-    dirs = "、".join(f"{esc(n)} {v:+,.0f}" for n, v in h.by_index_5d[:5])
+    dirs = "、".join(f"{esc(n)} {v:+,.0f}" for n, v in h.by_index_5d)
+    since_dirs = "、".join(f"{esc(n)} {v:+,.0f}" for n, v in h.flow_since_july_by_index)
+    ratio_txt = f"，今日为日均的 {h.ratio_today_avg:+.2f} 倍" if h.ratio_today_avg is not None else ""
     notes = "".join(f"<li>{esc(n)}</li>" for n in h.notes)
     return f"""
 <h2>国家队 ETF 持仓追踪（估算，保守口径）</h2>
 <div class="flow-summary">
   <div class="stat"><div class="label">估算持仓</div><div class="value">{h.est_value:,.0f} 亿</div>
-    <div class="meta">占{h.n_funds}只宽基ETF规模 {h.nt_share:.1%}</div></div>
+    <div class="meta">估算份额 {h.est_shares_total/1e8:,.1f} 亿份 × 收盘价；占{h.n_funds}只规模 {h.nt_share:.1%}</div></div>
   <div class="stat"><div class="label">较前一日</div><div class="value {cls_sign(h.day_change)}">{h.day_change:+,.0f} 亿</div>
-    <div class="meta">份额效应 {h.share_effect:+,.0f} · 价格效应 {h.price_effect:+,.0f}</div></div>
+    <div class="meta">份额效应 {h.share_effect:+,.0f}（{h.share_effect_pct:.2%}） · 价格效应 {h.price_effect:+,.0f}</div></div>
   <div class="stat"><div class="label">{h.n_funds}只总规模</div><div class="value">{h.total_scale:,.0f} 亿</div>
-    <div class="meta">当日净申赎 {h.flow_today:+,.0f} 亿（沪 {h.flow_sh_today:+,.0f} / 深 {h.flow_sz_today:+,.0f}）</div></div>
+    <div class="meta">当日净申赎 {h.flow_today:+,.0f} 亿（沪 {h.n_sh}只 {h.flow_sh_today:+,.0f} / 深 {h.n_sz}只 {h.flow_sz_today:+,.0f}）；份额至 {h.date.date()}</div></div>
 </div>
 <div class="method"><ul>
-  <li>7月以来净申购 {h.flow_since_july:+,.0f} 亿元；近20日 {h.flow_20d:+,.0f} 亿元；近5日方向：{dirs}。</li>
-  <li>近105个交易日：{'净赎回第'+str(h.rank_105) if h.rank_105 else '净申购'}；日均绝对额 {h.avg_abs_105:.0f} 亿元；单日净赎回超100亿元 {h.days_over_100} 天。</li>
+  <li>7月以来净申购 {h.flow_since_july:+,.0f} 亿元（宽基 {h.flow_since_july_broad:+,.0f}、成长 {h.flow_since_july_growth:+,.0f}）；近20日 {h.flow_20d:+,.0f} 亿元；分指数：{since_dirs}。</li>
+  <li>近5日加仓方向：{dirs}。</li>
+  <li>近105个交易日：{'净赎回第'+str(h.rank_105) if h.rank_105 else '净申购'}；日均净额 {h.avg_net_105:.0f} 亿元{ratio_txt}；日均绝对额 {h.avg_abs_105:.0f} 亿元；单日净赎回超100亿元 {h.days_over_100} 天。</li>
+  <li>定性：保守（当前）｜中性（+汇金资管单一资管计划）｜激进（+国新/诚通，未纳入）。</li>
   {notes}
 </ul></div>
 <div class="table-wrap"><table class="mini-table">
@@ -499,13 +503,23 @@ def render_text(pan: Panel) -> str:
     hj = getattr(pan, "huijin", None)
     if hj is not None:
         L.append("【国家队 ETF 持仓追踪（估算，保守口径）】")
-        L.append(f"估算持仓 {hj.est_value:,.0f} 亿（占{hj.n_funds}只规模 {hj.nt_share:.1%}）；"
+        L.append(f"估算持仓 {hj.est_value:,.0f} 亿（估算份额 {hj.est_shares_total/1e8:,.1f} 亿份 × 收盘价；"
+                 f"占{hj.n_funds}只规模 {hj.nt_share:.1%}）；"
                  f"较前一日 {hj.day_change:+,.0f} 亿（份额 {hj.share_effect:+,.0f}，"
-                 f"价格 {hj.price_effect:+,.0f}）")
+                 f"约占前一日 {hj.share_effect_pct:.2%}；价格 {hj.price_effect:+,.0f}）")
         L.append(f"{hj.n_funds}只总规模 {hj.total_scale:,.0f} 亿；日净申赎 {hj.flow_today:+,.0f} 亿"
-                 f"（沪 {hj.flow_sh_today:+,.0f} / 深 {hj.flow_sz_today:+,.0f}）；"
-                 f"7月以来 {hj.flow_since_july:+,.0f} 亿；近20日 {hj.flow_20d:+,.0f} 亿")
-        L.append(f"近5日方向：{'、'.join(f'{n} {v:+,.0f}' for n, v in hj.by_index_5d[:5])}")
+                 f"（沪 {hj.n_sh}只 {hj.flow_sh_today:+,.0f} / 深 {hj.n_sz}只 {hj.flow_sz_today:+,.0f}）；"
+                 f"份额已披露至 {hj.date.date()}")
+        L.append(f"7月以来 {hj.flow_since_july:+,.0f} 亿"
+                 f"（宽基 {hj.flow_since_july_broad:+,.0f}、成长 {hj.flow_since_july_growth:+,.0f}）；"
+                 f"近20日 {hj.flow_20d:+,.0f} 亿")
+        L.append(f"7月以来分指数：{'、'.join(f'{n} {v:+,.0f}' for n, v in hj.flow_since_july_by_index)}")
+        L.append(f"近5日方向：{'、'.join(f'{n} {v:+,.0f}' for n, v in hj.by_index_5d)}")
+        rank_txt = f"净赎回第{hj.rank_105}" if hj.rank_105 else "净申购"
+        ratio_txt = f"，今日为日均的 {hj.ratio_today_avg:+.2f} 倍" if hj.ratio_today_avg is not None else ""
+        L.append(f"近105日：{rank_txt}；日均净额 {hj.avg_net_105:.0f} 亿{ratio_txt}；"
+                 f"日均绝对额 {hj.avg_abs_105:.0f} 亿；单日净赎回超100亿 {hj.days_over_100} 天")
+        L.append("定性：保守（当前）｜中性（+汇金资管单一资管计划）｜激进（+国新/诚通，未纳入）")
         for f in hj.funds:
             L.append(f"  {f.code} {f.name}: 估算份额 {f.est_shares/1e8:,.1f} 亿 | "
                      f"估算市值 {f.est_value:,.1f} 亿 | 日变化 {f.day_change:+,.1f} 亿")

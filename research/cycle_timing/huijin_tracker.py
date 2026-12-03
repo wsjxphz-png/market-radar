@@ -54,17 +54,26 @@ class HuijinPanel:
     day_change: float
     share_effect: float
     price_effect: float
+    est_shares_total: float
+    share_effect_pct: float
     total_scale: float
     nt_share: float
     flow_today: float
     flow_5d: float
     flow_20d: float
     flow_since_july: float
+    flow_since_july_by_index: list[tuple[str, float]]
+    flow_since_july_broad: float
+    flow_since_july_growth: float
     flow_sh_today: float
     flow_sz_today: float
+    n_sh: int
+    n_sz: int
     by_index_5d: list[tuple[str, float]]
     rank_105: int | None
+    avg_net_105: float
     avg_abs_105: float
+    ratio_today_avg: float | None
     days_over_100: int
     funds: list[HuijinFund] = field(default_factory=list)
     quality: str = "保守"
@@ -152,29 +161,42 @@ def build_huijin_panel() -> HuijinPanel | None:
         for c in codes if pd.notna(_value_at(wide, c, latest)) and pd.notna(pwide.at[latest, c])
     ) / 1e8
 
-    flow = (wide[codes].diff() * pwide[codes]).fillna(0.0).sum(axis=1) / 1e8
+    per_code = (wide[codes].diff() * pwide[codes]).fillna(0.0) / 1e8
+    flow = per_code.sum(axis=1)
     flow_today = float(flow.iloc[-1])
     flow_5d = float(flow.tail(5).sum())
     flow_20d = float(flow.tail(20).sum())
-    flow_since = float(flow[flow.index >= SINCE_JULY].sum())
+    since = per_code[per_code.index >= SINCE_JULY].sum()
+    flow_since = float(since.sum())
+    since_by_index = since.groupby(index_map).sum().sort_values(ascending=False)
+    growth_idx = {"创业板", "科创50"}
+    flow_since_growth = float(since_by_index[since_by_index.index.isin(growth_idx)].sum())
+    flow_since_broad = float(since_by_index[~since_by_index.index.isin(growth_idx)].sum())
+    flow_since_by_index = [(str(k), float(v)) for k, v in since_by_index.items()]
     sh_codes = [c for c in codes if _exchange(c) == "沪市"]
     sz_codes = [c for c in codes if _exchange(c) == "深市"]
-    flow_sh = float((wide[sh_codes].diff() * pwide[sh_codes]).fillna(0.0).sum(axis=1).iloc[-1] / 1e8)
-    flow_sz = float((wide[sz_codes].diff() * pwide[sz_codes]).fillna(0.0).sum(axis=1).iloc[-1] / 1e8)
+    flow_sh = float(per_code[sh_codes].iloc[-1].sum())
+    flow_sz = float(per_code[sz_codes].iloc[-1].sum())
 
-    by_index = (wide[codes].diff() * pwide[codes]).fillna(0.0).tail(5).sum()
+    by_index = per_code.tail(5).sum()
     idx_5d: dict[str, float] = {}
     for c in codes:
         idx = index_map.get(c, "其他")
-        idx_5d[idx] = idx_5d.get(idx, 0.0) + float(by_index.get(c, 0.0)) / 1e8
+        idx_5d[idx] = idx_5d.get(idx, 0.0) + float(by_index.get(c, 0.0))
     by_index_5d = sorted(idx_5d.items(), key=lambda x: x[1], reverse=True)
 
     s = flow.dropna().tail(105)
     rank = None
     if len(s) and flow_today < 0:
         rank = int((s < flow_today).sum() + 1)
+    avg_net = float(s.mean()) if len(s) else float("nan")
     avg_abs = float(s.abs().mean()) if len(s) else float("nan")
+    ratio_today_avg = (flow_today / avg_net) if len(s) and abs(avg_net) > 1e-9 else None
     days100 = int((s < -100).sum()) if len(s) else 0
+    share_effect_total = sum(f.share_effect for f in funds)
+    price_effect_total = sum(f.price_effect for f in funds)
+    share_effect_pct = (share_effect_total / prev_value) if prev_value else 0.0
+    est_shares_total = sum(f.est_shares for f in funds)
 
     anchors = base["anchor_date"].astype(str).unique().tolist()
     anchor_txt = anchors[0] if len(anchors) == 1 else f"{anchors[0]}~{anchors[-1]}"
@@ -204,11 +226,17 @@ def build_huijin_panel() -> HuijinPanel | None:
         date=latest, anchor_date=anchor_txt, n_funds=len(funds),
         n_with_baseline=sum(1 for f in funds if f.baseline > 0), n_floor=n_floor,
         est_value=nt_value, prev_value=prev_value, day_change=nt_value - prev_value,
-        share_effect=sum(f.share_effect for f in funds),
-        price_effect=sum(f.price_effect for f in funds),
+        share_effect=share_effect_total, price_effect=price_effect_total,
+        est_shares_total=est_shares_total, share_effect_pct=share_effect_pct,
         total_scale=total_scale, nt_share=(nt_value / total_scale if total_scale else float("nan")),
         flow_today=flow_today, flow_5d=flow_5d, flow_20d=flow_20d,
-        flow_since_july=flow_since, flow_sh_today=flow_sh, flow_sz_today=flow_sz,
-        by_index_5d=by_index_5d, rank_105=rank, avg_abs_105=avg_abs,
+        flow_since_july=flow_since,
+        flow_since_july_by_index=flow_since_by_index,
+        flow_since_july_broad=flow_since_broad,
+        flow_since_july_growth=flow_since_growth,
+        flow_sh_today=flow_sh, flow_sz_today=flow_sz,
+        n_sh=len(sh_codes), n_sz=len(sz_codes),
+        by_index_5d=by_index_5d, rank_105=rank,
+        avg_net_105=avg_net, avg_abs_105=avg_abs, ratio_today_avg=ratio_today_avg,
         days_over_100=days100, funds=funds, notes=notes,
     )
