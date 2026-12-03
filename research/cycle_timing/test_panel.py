@@ -714,6 +714,24 @@ def test_parse_pbc_social_periods():
         assert got == expected, (html, got)
 
 
+def test_compute_iv_proxy_interpolates_30d():
+    import download_data as dd
+    df = pd.DataFrame({
+        "CONTRACT_ID": [
+            "510300C2612M04000", "510300P2612M04000",
+            "510300C2701M04000", "510300P2701M04000",
+        ],
+        "DELTA_VALUE": [0.55, -0.45, 0.50, -0.50],
+        "IMPLC_VOLATLTY": [0.15, 0.25, 0.16, 0.26],
+    })
+    got = dd.compute_iv_proxy(df, "2026-12-02")
+    # 12月到期 21 天，1月到期 56 天；30 天插值 = 20.2571%
+    assert got == pytest.approx(20.2571, abs=1e-3)
+    empty = pd.DataFrame({"CONTRACT_ID": ["510050C2612M04000"],
+                          "DELTA_VALUE": [0.5], "IMPLC_VOLATLTY": [0.2]})
+    assert dd.compute_iv_proxy(empty, "2026-12-02") is None
+
+
 def test_pbc_title_period():
     import download_data as dd
     assert dd.pbc_title_period("2026年10月金融统计数据报告") == (2026, 10)

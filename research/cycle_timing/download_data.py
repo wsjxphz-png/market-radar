@@ -17,6 +17,7 @@ SECTOR_DIR = CACHE / "sectors"
 SECTOR_DIR.mkdir(parents=True, exist_ok=True)
 PBC_SOCIAL_INDEX = "https://www.pbc.gov.cn/diaochatongjisi/116219/116225/index.html"
 SOCIAL_HISTORY = BASE / "data" / "social_financing_history.csv"
+QVIX_HISTORY = BASE / "data" / "qvix_history.csv"
 
 START = "20050101"
 END = "20261231"
@@ -336,19 +337,98 @@ def fetch_margin():
     return pd.read_csv(path, parse_dates=["date"])
 
 
+def _contract_expiry(yymm: str) -> pd.Timestamp | None:
+    """SSE 期权到期日：合约月份的第四个星期三。"""
+    try:
+        yy, mm = int(yymm[:2]), int(yymm[2:])
+        first = pd.Timestamp(2000 + yy, mm, 1)
+        first_wed = first + pd.Timedelta(days=(2 - first.weekday()) % 7)
+        return first_wed + pd.Timedelta(days=21)
+    except Exception:
+        return None
+
+
+def compute_iv_proxy(df: pd.DataFrame, trade_date) -> float | None:
+    """用上交所 300ETF 期权风险指标算 30 天 ATM 隐含波动率（百分比）。
+
+    取每个到期月 ATM call/put 的 IV 均值，再按到期日线性插值到 30 天。
+    这不是官方 QVIX，是 QVIX 源停更后同标的的期权 IV 代理。
+    """
+    if df is None or df.empty:
+        return None
+    d = df.copy()
+    d["iv"] = pd.to_numeric(d["IMPLC_VOLATLTY"], errors="coerce")
+    d["delta"] = pd.to_numeric(d["DELTA_VALUE"], errors="coerce")
+    ids = d["CONTRACT_ID"].astype(str)
+    d = d[ids.str.startswith("510300") & d["iv"].gt(0) & d["delta"].notna()].copy()
+    if d.empty:
+        return None
+    d["kind"] = d["CONTRACT_ID"].astype(str).str[6]
+    d["yymm"] = d["CONTRACT_ID"].astype(str).str[7:11]
+    d["expiry"] = d["yymm"].map(_contract_expiry)
+    td = pd.Timestamp(trade_date)
+    d = d[d["expiry"].notna() & (d["expiry"] > td)]
+    rows: list[tuple[int, float]] = []
+    for exp, g in d.groupby("expiry"):
+        days = int((exp - td).days)
+        ivs = []
+        for kind in ("C", "P"):
+            side = g[g["kind"] == kind].copy()
+            if side.empty:
+                continue
+            side["dist"] = (side["delta"].abs() - 0.5).abs()
+            ivs.append(float(side.sort_values("dist").iloc[0]["iv"]))
+        if ivs:
+            rows.append((days, sum(ivs) / len(ivs)))
+    if not rows:
+        return None
+    rows.sort()
+    below = [r for r in rows if r[0] <= 30]
+    above = [r for r in rows if r[0] >= 30]
+    if below and above:
+        d1, iv1 = below[-1]
+        d2, iv2 = above[0]
+        if d2 == d1:
+            iv = iv1
+        else:
+            w = (30 - d1) / (d2 - d1)
+            iv = iv1 * (1 - w) + iv2 * w
+    else:
+        _, iv = min(rows, key=lambda r: abs(r[0] - 30))
+    return round(iv * 100, 4)
+
+
+def fetch_sse_iv_proxy(day) -> float | None:
+    try:
+        raw = ak.option_risk_indicator_sse(date=pd.Timestamp(day).strftime("%Y%m%d"))
+        return compute_iv_proxy(raw, day)
+    except Exception as exc:
+        print(f"  SSE option IV proxy failed {pd.Timestamp(day).date()}: {type(exc).__name__}")
+        return None
+
+
 def fetch_qvix():
     path = CACHE / "qvix.csv"
     df = cached(path)
     if df is not None:
         return df
     print("fetch QVIX")
+    if QVIX_HISTORY.exists():
+        seed = pd.read_csv(QVIX_HISTORY, parse_dates=["date"])
+        if "source" not in seed.columns:
+            seed["source"] = "qvix"
+        save(seed, path)
+        update_qvix()
+        return pd.read_csv(path, parse_dates=["date"])
     raw = ak.index_option_300etf_qvix()
     out = pd.DataFrame({
         "date": pd.to_datetime(raw["date"]),
         "qvix": pd.to_numeric(raw["close"], errors="coerce"),
     }).dropna(subset=["qvix"]).sort_values("date").reset_index(drop=True)
+    out["source"] = "qvix"
     save(out, path)
-    return out
+    update_qvix()
+    return pd.read_csv(path, parse_dates=["date"])
 
 
 def fetch_new_funds():
@@ -596,12 +676,44 @@ def update_margin():
 
 
 def update_qvix():
-    raw = ak.index_option_300etf_qvix()
-    out = pd.DataFrame({
-        "date": pd.to_datetime(raw["date"]),
-        "qvix": pd.to_numeric(raw["close"], errors="coerce"),
-    }).dropna(subset=["qvix"]).sort_values("date").reset_index(drop=True)
-    _replace(CACHE / "qvix.csv", out)
+    path = CACHE / "qvix.csv"
+    if not path.exists():
+        fetch_qvix()
+        return
+    old = pd.read_csv(path, parse_dates=["date"])
+    if "source" not in old.columns:
+        old["source"] = "qvix"
+    # 1) 真实 QVIX（源恢复后自动覆盖同一天的代理值）
+    try:
+        raw = ak.index_option_300etf_qvix()
+        real = pd.DataFrame({
+            "date": pd.to_datetime(raw["date"]),
+            "qvix": pd.to_numeric(raw["close"], errors="coerce"),
+        }).dropna(subset=["qvix"]).sort_values("date").reset_index(drop=True)
+        real["source"] = "qvix"
+        merged = pd.concat([old, real]).drop_duplicates("date", keep="last")
+    except Exception as exc:
+        print(f"  QVIX source unavailable: {type(exc).__name__}")
+        merged = old
+    # 2) 源停更时，用 300ETF 期权 ATM IV 代理补齐到最近行情日
+    try:
+        index_dates = pd.to_datetime(pd.read_csv(CACHE / "index_hs300.csv")["date"]).unique()
+        target = pd.Timestamp(max(index_dates))
+    except Exception:
+        index_dates, target = None, None
+    last = pd.to_datetime(merged["date"]).max() if len(merged) else None
+    if target is not None and (last is None or target > last):
+        missing = [pd.Timestamp(d) for d in sorted(index_dates)
+                   if (last is None or pd.Timestamp(d) > last) and pd.Timestamp(d) <= target]
+        rows = []
+        for d in missing:
+            v = fetch_sse_iv_proxy(d)
+            if v is not None:
+                rows.append({"date": d, "qvix": v, "source": "iv_proxy"})
+        if rows:
+            merged = pd.concat([merged, pd.DataFrame(rows)]).drop_duplicates("date", keep="last")
+    out = merged.sort_values("date").reset_index(drop=True)
+    _replace(path, out[["date", "qvix", "source"]])
 
 
 def update_sectors(days: int = 10):

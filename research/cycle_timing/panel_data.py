@@ -1278,6 +1278,13 @@ def build_health(panel_date: pd.Timestamp) -> list[SourceHealth]:
         except Exception:
             return None
 
+    qvix_proxy = False
+    try:
+        qv = pd.read_csv(CACHE / "qvix.csv")
+        qvix_proxy = bool(len(qv) and "source" in qv.columns
+                          and str(qv.iloc[-1]["source"]) == "iv_proxy")
+    except Exception:
+        pass
     items = [
         ("指数行情", last(CACHE / "index_hs300.csv", "date"), 3),
         ("成交额(沪深300)", last_amount(CACHE / "index_hs300.csv"), 3),
@@ -1306,6 +1313,8 @@ def build_health(panel_date: pd.Timestamp) -> list[SourceHealth]:
             status, note = "lag", f"滞后 {b} 个交易日"
         else:
             status, note = "dead", f"停更/过期 {b} 个交易日，不参与判断"
+        if name == "QVIX" and qvix_proxy and status != "unknown":
+            note = "期权隐含波动率代理"
         out.append(SourceHealth(name, d, b, max_ok, status, note))
     return out
 
