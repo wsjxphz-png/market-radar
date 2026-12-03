@@ -714,6 +714,15 @@ def test_parse_pbc_social_periods():
         assert got == expected, (html, got)
 
 
+def test_pbc_title_period():
+    import download_data as dd
+    assert dd.pbc_title_period("2026年10月金融统计数据报告") == (2026, 10)
+    assert dd.pbc_title_period("2026年前三季度金融统计数据报告") == (2026, 9)
+    assert dd.pbc_title_period("2026年上半年金融统计数据报告") == (2026, 6)
+    assert dd.pbc_title_period("2026年一季度金融统计数据报告") == (2026, 3)
+    assert dd.pbc_title_period("2025年金融统计数据报告") == (2025, 12)
+
+
 def test_pbc_monthly_increments_from_cumulative():
     import download_data as dd
     rows = [

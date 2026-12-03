@@ -184,12 +184,28 @@ def pbc_monthly_increments(rows: list[dict]) -> pd.DataFrame:
     return pd.DataFrame(out).sort_values("month").reset_index(drop=True)
 
 
-def fetch_pbc_social(max_reports: int = 30) -> pd.DataFrame:
+def pbc_title_period(title: str) -> tuple[int, int] | None:
+    """从报告标题判断覆盖到哪个月：2026年10月/前三季度/上半年/一季度/全年。"""
+    m = re.search(r"(\d{4})年(\d{1,2})月", title)
+    if m:
+        return int(m.group(1)), int(m.group(2))
+    m = re.search(r"(\d{4})年", title)
+    if not m:
+        return None
+    year = int(m.group(1))
+    for key, month in (("前三季度", 9), ("上半年", 6), ("一季度", 3)):
+        if key in title:
+            return year, month
+    return year, 12
+
+
+def fetch_pbc_social(max_reports: int = 12, last_month=None) -> pd.DataFrame:
     """抓央行“数据解读”里的《金融统计数据报告》，补 MOFCOM 停更后的社融。
 
     MOFCOM 的 shrzgmQuery 停在 2026-04；央行官网按月发布，文本里有
     “前X个月累计为Y万亿元”，用累计差还原单月增量。
-    抓取失败时返回空表，调用方保留旧缓存，不让整次刷新失败。
+    last_month 已是官网最新报告覆盖的月份时只抓索引页（1 个请求），
+    避免每次刷新都打 20+ 个报告页。抓取失败时返回空表，调用方保留旧缓存。
     """
     try:
         idx = requests.get(PBC_SOCIAL_INDEX, timeout=20,
@@ -201,6 +217,12 @@ def fetch_pbc_social(max_reports: int = 30) -> pd.DataFrame:
             text = re.sub(r"<[^>]+>", "", m.group(2)).strip()
             if "金融统计数据报告" in text and "地区" not in text:
                 links.append((text, urljoin(PBC_SOCIAL_INDEX, href)))
+        if links and last_month is not None:
+            period = pbc_title_period(links[0][0])
+            if period:
+                latest = pd.Timestamp(period[0], period[1], 1) + pd.offsets.MonthEnd(0)
+                if latest <= pd.Timestamp(last_month):
+                    return pd.DataFrame(columns=["month", "sz_inc"])
         rows: list[dict] = []
         for title, url in links[:max_reports]:
             try:
@@ -469,7 +491,8 @@ def update_social():
     else:
         old = pd.DataFrame(columns=["month", "sz_inc"])
     old = old.dropna(subset=["month"]).sort_values("month").reset_index(drop=True)
-    new = fetch_pbc_social()
+    last_month = pd.to_datetime(old["month"]).max() if len(old) else None
+    new = fetch_pbc_social(last_month=last_month)
     if new.empty:
         if old.empty:
             # 央行抓不到、也没有种子：退回 MOFCOM 旧接口（虽然只到 2026-04）
