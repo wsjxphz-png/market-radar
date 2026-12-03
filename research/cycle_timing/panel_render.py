@@ -142,6 +142,39 @@ def _bottom_card(b) -> str:
     </div>"""
 
 
+def _huijin_html(h) -> str:
+    if h is None:
+        return ""
+    rows = "".join(
+        f"<tr><td>{esc(f.name)}</td><td>{esc(f.index)}</td>"
+        f"<td class='num'>{f.est_shares/1e8:,.1f}</td>"
+        f"<td class='num'>{f.est_value:,.1f}</td>"
+        f"<td class='num {cls_sign(f.day_change)}'>{f.day_change:+,.1f}</td></tr>"
+        for f in h.funds)
+    dirs = "、".join(f"{esc(n)} {v:+,.0f}" for n, v in h.by_index_5d[:5])
+    notes = "".join(f"<li>{esc(n)}</li>" for n in h.notes)
+    return f"""
+<h2>国家队 ETF 持仓追踪（估算，保守口径）</h2>
+<div class="flow-summary">
+  <div class="stat"><div class="label">估算持仓</div><div class="value">{h.est_value:,.0f} 亿</div>
+    <div class="meta">占16只宽基ETF规模 {h.nt_share:.1%}</div></div>
+  <div class="stat"><div class="label">较前一日</div><div class="value {cls_sign(h.day_change)}">{h.day_change:+,.0f} 亿</div>
+    <div class="meta">份额效应 {h.share_effect:+,.0f} · 价格效应 {h.price_effect:+,.0f}</div></div>
+  <div class="stat"><div class="label">16只总规模</div><div class="value">{h.total_scale:,.0f} 亿</div>
+    <div class="meta">当日净申赎 {h.flow_today:+,.0f} 亿（沪 {h.flow_sh_today:+,.0f} / 深 {h.flow_sz_today:+,.0f}）</div></div>
+</div>
+<div class="method"><ul>
+  <li>7月以来净申购 {h.flow_since_july:+,.0f} 亿元；近20日 {h.flow_20d:+,.0f} 亿元；近5日方向：{dirs}。</li>
+  <li>近105个交易日：{'净赎回第'+str(h.rank_105) if h.rank_105 else '净申购'}；日均绝对额 {h.avg_abs_105:.0f} 亿元；单日净赎回超100亿元 {h.days_over_100} 天。</li>
+  {notes}
+</ul></div>
+<div class="table-wrap"><table class="mini-table">
+  <thead><tr><th>ETF</th><th>指数</th><th class="num">估算份额(亿份)</th><th class="num">估算市值(亿)</th><th class="num">日变化(亿)</th></tr></thead>
+  <tbody>{rows}</tbody>
+</table></div>
+"""
+
+
 def _flow_chart(recent: pd.DataFrame) -> str:
     if recent.empty:
         return ""
@@ -357,6 +390,8 @@ def render_html(pan: Panel) -> str:
 {_entity_table()}
 <p class="caveat"><b>归因边界：</b>ETF 份额变化是“所有大资金”的净结果，包含国家队、保险、外资、量化与一级市场套利，公开数据无法逐日归因到单一主体。份额增加只能来自一级市场申购（一篮子股票或现金换份额），二级市场买入不改变份额。因此“看到国家队当天买入”在公开数据里做不到；本面板能做到的是“看到大资金当天净申购了哪只宽基 ETF”，并用“下跌中逆势大增”提高托底概率。ETF 份额为 T+1，收盘后发布。另注意：ETF 拆分/合并会机械改变份额数量（如 1 拆 2 份额翻倍但净值减半），跨境 ETF 还受 QDII 额度影响；本面板已按“份额×价格”折算金额，但单日异常跳变仍应先核对公告再解读。</p>
 
+{_huijin_html(getattr(pan, "huijin", None))}
+
 <h2>数据健康</h2>
 <div class="table-wrap"><table class="dim-table">
   <thead><tr><th>数据源</th><th>最新日期</th><th>说明</th><th>状态</th></tr></thead>
@@ -460,6 +495,23 @@ def render_text(pan: Panel) -> str:
     L.append("  归因边界：份额变化是所有大资金的净结果，无法逐日归因到汇金/证金等单一主体；"
              "份额增加只能来自一级市场申购，T+1 披露。ETF 拆分/合并会机械改变份额，异常跳变先查公告。")
     L.append("")
+
+    hj = getattr(pan, "huijin", None)
+    if hj is not None:
+        L.append("【国家队 ETF 持仓追踪（估算，保守口径）】")
+        L.append(f"估算持仓 {hj.est_value:,.0f} 亿（占16只规模 {hj.nt_share:.1%}）；"
+                 f"较前一日 {hj.day_change:+,.0f} 亿（份额 {hj.share_effect:+,.0f}，"
+                 f"价格 {hj.price_effect:+,.0f}）")
+        L.append(f"16只总规模 {hj.total_scale:,.0f} 亿；日净申赎 {hj.flow_today:+,.0f} 亿"
+                 f"（沪 {hj.flow_sh_today:+,.0f} / 深 {hj.flow_sz_today:+,.0f}）；"
+                 f"7月以来 {hj.flow_since_july:+,.0f} 亿；近20日 {hj.flow_20d:+,.0f} 亿")
+        L.append(f"近5日方向：{'、'.join(f'{n} {v:+,.0f}' for n, v in hj.by_index_5d[:5])}")
+        for f in hj.funds:
+            L.append(f"  {f.code} {f.name}: 估算份额 {f.est_shares/1e8:,.1f} 亿 | "
+                     f"估算市值 {f.est_value:,.1f} 亿 | 日变化 {f.day_change:+,.1f} 亿")
+        for n in hj.notes:
+            L.append(f"  {n}")
+        L.append("")
 
     L.append("【数据健康】")
     for h in pan.health:

@@ -58,6 +58,13 @@ def _date(d) -> str:
     return "—" if d is None or pd.isna(d) else str(pd.Timestamp(d).date())
 
 
+def _amt(v) -> str:
+    """金额格式化：避免把 -0.4 显示成“-0”。"""
+    if v is None or pd.isna(v):
+        return "—"
+    return "0" if abs(v) < 0.5 else f"{v:+,.0f}"
+
+
 def _uuid(text: str) -> str:
     """飞书消息去重键：同一条内容重试时 uuid 不变，服务端 1 小时内只发一次。"""
     return "cyclepanel-" + hashlib.sha1(text.encode("utf-8")).hexdigest()[:20]
@@ -264,6 +271,46 @@ def _plain_headline(pan) -> str:
     return "现在没有明显的顶部或底部信号，按趋势规则持有或防守。"
 
 
+def _huijin_lines(h) -> list[str]:
+    """长卡：国家队 ETF 持仓估算（保守口径）。"""
+    L: list[str] = ["■ 国家队ETF持仓（估算，保守口径）"]
+    if h is None:
+        L.append("· 底仓数据未准备好（data/huijin_baseline.csv 缺失）")
+        L.append("")
+        return L
+    L.append(f"估算持仓 {h.est_value:,.0f} 亿元（占16只宽基ETF规模 {h.nt_share:.1%}）；"
+             f"较前一日 {h.day_change:+,.0f} 亿元（份额效应 {h.share_effect:+,.0f}，"
+             f"价格效应 {h.price_effect:+,.0f}）。")
+    L.append(f"16只总规模 {h.total_scale:,.0f} 亿元；当日一级净申赎 {h.flow_today:+,.0f} 亿元"
+             f"（沪市 {h.flow_sh_today:+,.0f} / 深市 {h.flow_sz_today:+,.0f}）。")
+    rank_txt = f"净赎回第{h.rank_105}" if h.rank_105 else "净申购"
+    L.append(f"近105个交易日：{rank_txt}；日均绝对额 {h.avg_abs_105:.0f} 亿元；"
+             f"单日净赎回超100亿元 {h.days_over_100} 天。")
+    L.append(f"7月以来净申购 {h.flow_since_july:+,.0f} 亿元；近20日 {h.flow_20d:+,.0f} 亿元。")
+    dirs = "、".join(f"{name} {_amt(v)} 亿元" for name, v in h.by_index_5d[:5])
+    L.append(f"近5日加仓方向：{dirs}。")
+    L.append(f"口径：{h.quality}（{h.n_funds}只，{h.n_with_baseline}只有汇金底仓）；"
+             f"底仓锚 {h.anchor_date}。")
+    for note in h.notes[1:]:
+        L.append(f"· {note}")
+    L.append("")
+    return L
+
+
+def _huijin_short_lines(h) -> list[str]:
+    """短卡：只留当日趋势和 5 日方向。"""
+    if h is None:
+        return []
+    L = ["■ 国家队ETF（估算，保守）"]
+    L.append(f"估算持仓 {h.est_value:,.0f} 亿元（占16只规模 {h.nt_share:.1%}）；"
+             f"今日 {h.day_change:+,.0f} 亿元（份额 {h.share_effect:+,.0f}，"
+             f"价格 {h.price_effect:+,.0f}）；16只合计 {h.flow_today:+,.0f} 亿元")
+    dirs = "、".join(f"{name} {_amt(v)}" for name, v in h.by_index_5d[:5])
+    L.append(f"近5日：{dirs}（亿元）")
+    L.append("估算：底仓取汇金定期报告，按每日ETF份额滚动；假设大额申赎来自汇金，不是官方实时披露。")
+    return L
+
+
 def _long_body(pan) -> list[str]:
     """完整版内容（周报和人工查阅用）；日卡走 build_short_message。"""
     L: list[str] = []
@@ -320,7 +367,7 @@ def _long_body(pan) -> list[str]:
     L.append("提醒：历史排名只看最近20个交易日。如果某天的大额买入慢慢滚出这20天，"
              "即使没有新卖出，排名也会掉下来；所以要同时看最近5天的方向。")
     L.append("")
-
+    L.extend(_huijin_lines(getattr(pan, "huijin", None)))
     L.append("■ 五维体检（从五个角度看市场）")
     for d in pan.dims:
         L.append(f"{d.name}：{TONE.get(d.tone, d.tone)}")
@@ -446,6 +493,9 @@ def build_short_message(pan) -> str:
         L.append("口径：" + "；".join(scopes))
     L.append(f"现在走到哪一步：{pan.bottoms.phase}")
     L.append("")
+    L.extend(_huijin_short_lines(getattr(pan, "huijin", None)))
+    if getattr(pan, "huijin", None) is not None:
+        L.append("")
 
     L.append("■ 接下来盯什么")
     L.extend(_watch_lines(pan))

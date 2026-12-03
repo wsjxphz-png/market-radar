@@ -30,10 +30,12 @@ INDEXES = [
 ETF_BASKETS = {
     "沪深300": ["510300", "510310", "510330", "159919"],
     "上证50": ["510050"],
-    "中证500": ["510500", "159922"],
-    "中证1000": ["512100", "159845"],
+    "中证500": ["510500", "159922", "512500"],
+    "中证1000": ["512100", "159845", "159629"],
     "创业板": ["159915"],
-    "科创50": ["588000"],
+    "科创50": ["588000", "588080"],
+    "上证180": ["510180"],
+    "深证100": ["159901"],
 }
 ETF_NAMES = {
     "510300": "华泰柏瑞沪深300ETF",
@@ -1429,6 +1431,7 @@ class Panel:
     stale_dims: set[str]
     alerts: list[str] = field(default_factory=list)
     prev_date: str = ""
+    huijin: object | None = None
 
 
 def build_panel() -> Panel:
@@ -1479,12 +1482,14 @@ def build_panel() -> Panel:
     else:
         headline = "趋势正常或下跌趋势，未触发顶部/底部区间。"
 
+    import huijin_tracker
+    huijin = huijin_tracker.build_huijin_panel()
     prev = load_prev_state()
     pan = Panel(
         date=panel_date, generated=pd.Timestamp.now(),
         indices=indices, dims=dims, bottoms=bottoms, etf=etf, health=health,
         headline=headline, stale_dims=stale,
-        alerts=[], prev_date=(prev or {}).get("date", ""),
+        alerts=[], prev_date=(prev or {}).get("date", ""), huijin=huijin,
     )
     pan.alerts = diff_alerts(pan, prev)
     if _STATE_LOAD_NOTE:

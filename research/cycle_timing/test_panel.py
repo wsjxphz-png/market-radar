@@ -203,7 +203,7 @@ def test_push_short_message_keeps_decisions_not_jargon():
     import push_feishu
     pan = p.build_panel()
     msg = push_feishu.build_short_message(pan)
-    for key in ("一句话", "顶部风险", "三个底", "数据日期", "不是交易指令", "怎么做"):
+    for key in ("一句话", "顶部风险", "三个底", "国家队ETF", "数据日期", "不是交易指令", "怎么做"):
         assert key in msg
     assert "nan" not in msg.lower()
     assert "None" not in msg
@@ -221,7 +221,7 @@ def test_push_long_message_keeps_full_explanation():
     import push_feishu
     pan = p.build_panel()
     msg = push_feishu.build_long_message(pan)
-    for key in ("一句话", "顶部风险", "三个底", "五维体检", "数据日期", "名词小抄", "不是交易指令"):
+    for key in ("一句话", "顶部风险", "三个底", "国家队ETF持仓", "五维体检", "数据日期", "名词小抄", "不是交易指令"):
         assert key in msg
     # 上涨阶段要有对称的顶部检查，不能只找底
     assert "风险条件亮了" in msg
@@ -715,6 +715,49 @@ def test_parse_pbc_social_periods():
     for html, expected in cases:
         got = dd.parse_pbc_social("title", html)
         assert got == expected, (html, got)
+
+
+def test_huijin_tracker_estimate_and_floor(tmp_path, monkeypatch):
+    import huijin_tracker as ht
+    monkeypatch.setattr(ht, "CACHE", tmp_path)
+    monkeypatch.setattr(ht, "BASELINE", tmp_path / "huijin_baseline.csv")
+    pd.DataFrame([
+        {"code": "510300", "index": "沪深300", "name": "华泰柏瑞沪深300ETF",
+         "anchor_date": "2025-12-31", "huijin_shares": 200e8, "plan_shares": 0},
+        {"code": "159901", "index": "深证100", "name": "易方达深证100ETF",
+         "anchor_date": "2025-12-31", "huijin_shares": 100e8, "plan_shares": 0},
+    ]).to_csv(ht.BASELINE, index=False)
+    dates = pd.to_datetime(["2025-12-31", "2026-12-01", "2026-12-02"])
+    shares = pd.DataFrame(
+        [{"date": d, "code": "510300", "shares": s}
+         for d, s in zip(dates, [1000e8, 1050e8, 1100e8])]
+        + [{"date": d, "code": "159901", "shares": s}
+           for d, s in zip(dates, [1000e8, 950e8, 850e8])])
+    prices = pd.DataFrame(
+        [{"date": d, "code": "510300", "close": p}
+         for d, p in zip(dates, [10.0, 9.5, 10.0])]
+        + [{"date": d, "code": "159901", "close": p}
+           for d, p in zip(dates, [10.0, 9.5, 10.0])])
+    shares.to_csv(tmp_path / "etf_shares.csv", index=False)
+    prices.to_csv(tmp_path / "etf_prices.csv", index=False)
+    panel = ht.build_huijin_panel()
+    assert panel is not None and panel.n_funds == 2 and panel.n_floor == 1
+    assert panel.est_value == pytest.approx(3000.0)
+    assert panel.total_scale == pytest.approx(19500.0)
+    assert panel.day_change == pytest.approx(150.0)
+    assert panel.share_effect == pytest.approx(0.0)
+    assert panel.price_effect == pytest.approx(150.0)
+    assert panel.flow_today == pytest.approx(-500.0)
+    by = dict(panel.by_index_5d)
+    assert by["沪深300"] == pytest.approx(975.0)
+    assert by["深证100"] == pytest.approx(-1475.0)
+
+
+def test_panel_includes_huijin_tracker():
+    pan = p.build_panel()
+    assert pan.huijin is not None
+    assert pan.huijin.n_funds == 16
+    assert pan.huijin.total_scale > 10000
 
 
 def test_cleanup_cache_only_removes_allowlisted(tmp_path, monkeypatch):
