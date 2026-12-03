@@ -119,12 +119,63 @@ def fetch_social():
     return out
 
 
+def _sse_margin_range(start: str, end: str) -> pd.DataFrame:
+    """上交所两融余额（元）。macro_china_market_margin_sh 停在 2026-11-05，
+    但 stock_margin_sse(start_date, end_date) 仍能拿到最新交易日的数据。
+
+    AKShare 在“当天数据还没发布/区间为空”时会拿空表去 set_axis 报
+    Length mismatch；这里退一周重试，仍失败就按“没有新数据”返回空表，
+    不能让一个还没发布的交易日把整次面板刷新搞失败。
+    """
+    raw = None
+    for s in (start, (pd.Timestamp(start) - pd.Timedelta(days=7)).strftime("%Y%m%d")):
+        try:
+            raw = ak.stock_margin_sse(start_date=s, end_date=end)
+            if raw is not None and len(raw) > 0:
+                break
+        except Exception:
+            raw = None
+    if raw is None or len(raw) == 0:
+        return pd.DataFrame(columns=["date", "balance"])
+    return pd.DataFrame({
+        "date": pd.to_datetime(raw["信用交易日期"], format="%Y%m%d", errors="coerce"),
+        "balance": pd.to_numeric(raw["融资融券余额"], errors="coerce"),
+    }).dropna(subset=["date", "balance"]).sort_values("date").reset_index(drop=True)
+
+
+def _szse_margin_yuan(day) -> float | None:
+    """深交所两融余额（接口单位亿元，统一换成元）。单日失败返回 None。"""
+    try:
+        raw = ak.stock_margin_szse(date=pd.Timestamp(day).strftime("%Y%m%d"))
+    except Exception:
+        return None
+    if raw is None or len(raw) == 0:
+        return None
+    v = pd.to_numeric(raw["融资融券余额"], errors="coerce").iloc[0]
+    return float(v) * 1e8 if pd.notna(v) else None
+
+
+def compose_margin(sse: pd.DataFrame, szse: dict[pd.Timestamp, float]) -> pd.DataFrame:
+    """沪市余额（元）+ 深市余额（元），按日合并；缺深市数据的日期跳过。"""
+    if sse is None or sse.empty:
+        return pd.DataFrame(columns=["date", "balance"])
+    df = sse.copy()
+    df["date"] = pd.to_datetime(df["date"]).dt.normalize()
+    df["sz"] = df["date"].map(szse)
+    df = df.dropna(subset=["sz"])
+    if df.empty:
+        return pd.DataFrame(columns=["date", "balance"])
+    df["balance"] = df["balance"].astype(float) + df["sz"].astype(float)
+    return df[["date", "balance"]].sort_values("date").reset_index(drop=True)
+
+
 def fetch_margin():
     path = CACHE / "margin.csv"
     df = cached(path)
     if df is not None:
         return df
     print("fetch margin SSE/SZSE")
+    # 旧接口有完整历史（截止 2026-11-05）；先用它建底，再用交易所接口补最新。
     frames = []
     for fn, label in [(ak.macro_china_market_margin_sh, "sh"),
                       (ak.macro_china_market_margin_sz, "sz")]:
@@ -139,7 +190,8 @@ def fetch_margin():
     out = (long.groupby("date", as_index=False)["balance"].sum()
            .sort_values("date").reset_index(drop=True))
     save(out, path)
-    return out
+    update_margin()
+    return pd.read_csv(path, parse_dates=["date"])
 
 
 def fetch_qvix():
@@ -345,20 +397,40 @@ def update_credit_spread():
 
 
 def update_margin():
-    frames = []
-    for fn, label in [(ak.macro_china_market_margin_sh, "sh"),
-                      (ak.macro_china_market_margin_sz, "sz")]:
-        raw = fn()
-        tmp = pd.DataFrame({
-            "date": pd.to_datetime(raw["日期"]),
-            "balance": pd.to_numeric(raw["融资融券余额"], errors="coerce"),
-        }).dropna(subset=["balance"])
-        tmp["market"] = label
-        frames.append(tmp)
-    long = pd.concat(frames, ignore_index=True)
-    out = (long.groupby("date", as_index=False)["balance"].sum()
+    path = CACHE / "margin.csv"
+    if not path.exists():
+        fetch_margin()
+        return
+    old = pd.read_csv(path, parse_dates=["date"]).sort_values("date").reset_index(drop=True)
+    last = pd.to_datetime(old["date"]).max().normalize() if len(old) else None
+    end = pd.Timestamp.today().normalize()
+    start = (last + pd.Timedelta(days=1)) if last is not None else (end - pd.Timedelta(days=30))
+    if start > end:
+        print("  margin already current")
+        return
+    print(f"fetch margin {start.date()}..{end.date()}")
+    sse = _sse_margin_range(start.strftime("%Y%m%d"), end.strftime("%Y%m%d"))
+    if sse.empty:
+        print("  no SSE margin rows")
+        return
+    szse: dict[pd.Timestamp, float] = {}
+    for d in sse["date"]:
+        d = pd.Timestamp(d).normalize()
+        if last is not None and d <= last:
+            continue
+        v = _szse_margin_yuan(d)
+        if v is not None:
+            szse[d] = v
+    missing = [d for d in sse["date"] if pd.Timestamp(d).normalize() not in szse]
+    if missing:
+        print(f"  深市两融缺失 {len(missing)} 天（跳过这些日期）")
+    new = compose_margin(sse, szse)
+    if new.empty:
+        print("  no matching SH+SZ margin rows")
+        return
+    out = (pd.concat([old, new]).drop_duplicates("date", keep="last")
            .sort_values("date").reset_index(drop=True))
-    _replace(CACHE / "margin.csv", out)
+    _replace(path, out)
 
 
 def update_qvix():

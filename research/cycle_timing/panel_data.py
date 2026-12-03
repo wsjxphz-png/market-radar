@@ -878,6 +878,50 @@ class BottomState:
     detail: list[tuple[str, str]]
     # 推送用白话：不出现 top<0.4、分位、pp 这类黑话
     plain: str = ""
+    # 周期口径：这个底看的是多长的时间尺度、参照哪一段行情
+    scope: str = ""
+
+
+POLICY_EVENT_FILE = BASE / "data" / "policy_events.csv"
+POLICY_EVENT_WINDOW_DAYS = 90
+
+
+def load_policy_events(panel_date: pd.Timestamp) -> pd.DataFrame:
+    """读取最近 90 天内已核实的政策事件；文件缺失/为空时返回空表。"""
+    cols = ["date", "event", "kind", "confidence", "source"]
+    if not POLICY_EVENT_FILE.exists():
+        return pd.DataFrame(columns=cols)
+    try:
+        df = pd.read_csv(POLICY_EVENT_FILE, parse_dates=["date"])
+    except Exception:
+        return pd.DataFrame(columns=cols)
+    for c in cols:
+        if c not in df.columns:
+            df[c] = ""
+    df = df[df["date"].notna()]
+    df = df[(df["date"] <= panel_date)
+            & (df["date"] >= panel_date - pd.Timedelta(days=POLICY_EVENT_WINDOW_DAYS))]
+    return df.sort_values("date").reset_index(drop=True)
+
+
+def policy_event_major(events: pd.DataFrame) -> bool:
+    if events is None or events.empty:
+        return False
+    return bool(((events["kind"].astype(str).str.strip() == "major")
+                 & (events["confidence"].astype(str).str.strip() == "high")).any())
+
+
+def policy_status(n: int, major_event: bool) -> str:
+    """量化代理命中数 + 政策事件层。
+
+    “确认”仍然要求三条量化代理全中；事件层只负责避免把“有高层级政策托底”
+    误标成“未出现”。这样既不漏掉国常会/汇金这类事件，也不拿新闻替代价格确认。
+    """
+    if n >= 3:
+        return "确认"
+    if n == 2 or (n == 1 and major_event):
+        return "疑似"
+    return "未出现"
 
 
 @dataclass
@@ -938,11 +982,22 @@ def build_bottoms(s: pd.DataFrame, indices: list, etf: EtfFlowPanel,
     rrr_days = bdays_between(rrr_cut["公布"], panel_date) if rrr_cut is not None else None
 
     easing = (lpr_days is not None and lpr_days <= 90) or (rrr_days is not None and rrr_days <= 90)
-    support = bool(pd.notna(etf.total_d20_pct) and etf.total_d20_pct >= 0.95 and etf.total_d20 > 0)
+    # 95% 分位过于刀口：单日分位从 97% 掉到 90% 就会把“疑似”翻成“未出现”。
+    # 90% + 近5日仍在净买入，仍然代表历史上极强的托底力度。
+    support = bool(pd.notna(etf.total_d20_pct) and etf.total_d20_pct >= 0.90
+                   and etf.total_d20 > 0
+                   and (pd.isna(etf.total_d5) or etf.total_d5 > 0))
     stress = bool(s["drawdown_252"].iloc[-1] <= -0.10)
+    events = load_policy_events(panel_date)
+    major_event = policy_event_major(events)
+    event_txt = "近90天无已核实事件"
+    if len(events):
+        ev = events.iloc[-1]
+        event_txt = (f"{pd.Timestamp(ev['date']).date()} {ev['event']}"
+                     f"（{ev['kind']}/{ev['confidence']}）")
     n = sum([easing, support, stress])
-    p_status = "确认" if n == 3 else ("疑似" if n == 2 else "未出现")
-    p_tone = "ok" if n == 3 else ("watch" if n == 2 else "neutral")
+    p_status = policy_status(n, major_event)
+    p_tone = "ok" if p_status == "确认" else ("watch" if p_status == "疑似" else "neutral")
     d5_read = ("仍在流入" if pd.notna(etf.total_d5) and etf.total_d5 > 0
                else "转为流出/暂停" if pd.notna(etf.total_d5) else "数据不足")
     p_evidence = (
@@ -950,43 +1005,63 @@ def build_bottoms(s: pd.DataFrame, indices: list, etf: EtfFlowPanel,
         f"宽基ETF 20日净申购 {fmt(etf.total_d20, '+.0f')} 亿元"
         f"（历史分位 {fmt(etf.total_d20_pct, '.0%')}），"
         f"近5日 {fmt(etf.total_d5, '+.0f')} 亿元（{d5_read}）；"
-        f"沪深300距52周高点 {fmt(s['drawdown_252'].iloc[-1], '+.1%')}。"
+        f"沪深300距52周高点 {fmt(s['drawdown_252'].iloc[-1], '+.1%')}；"
+        f"政策事件：{event_txt}。"
     )
     lpr_txt = (f"{lpr_cut['date'].date()}（{lpr_days} 个交易日前）"
                if lpr_cut is not None else "没有记录")
     rrr_txt = (f"{rrr_cut['公布'].date()}（{rrr_days} 个交易日前）"
                if rrr_cut is not None else "没有记录")
     if n == 3:
-        p_plain = ("三个迹象都出现了：最近3个月有降息或降准、国家托底资金在大额买入、市场也跌得够多。"
+        p_plain = ("三个量化迹象都出现了：最近3个月有降息或降准、国家托底资金在大额买入、市场也跌得够多。"
                    "政策底通常已经出现，但它是“政策开始托底”，不是价格最低点；"
                    "历史上从政策底到市场底，一般还要1到3个月。")
     elif n == 2:
-        p_plain = ("三个迹象里出现了两个，还差一个。可以理解为“政策已经在托底，但组合还不完整”，"
+        p_plain = ("三个量化迹象里出现了两个，还差一个。可以理解为“政策已经在托底，但组合还不完整”，"
                    "它不代表价格已经见底。")
+    elif major_event:
+        p_plain = ("量化迹象只出现了 1 个，但最近 90 天出现了高层级政策事件，"
+                   "说明政策已经在托底；量化组合还不完整，所以标为“疑似”，不是“确认”。")
     else:
-        p_plain = f"三个迹象里只出现了 {n} 个，政策托底的信号还不明显。"
+        p_plain = f"三个量化迹象里只出现了 {n} 个，政策托底的信号还不明显。"
     d20_flow = ("—" if pd.isna(etf.total_d20)
                 else f"净买入 {abs(etf.total_d20):,.0f} 亿元" if etf.total_d20 >= 0
                 else f"净卖出 {abs(etf.total_d20):,.0f} 亿元")
     d5_flow = ("—" if pd.isna(etf.total_d5)
                else f"净买入 {abs(etf.total_d5):,.0f} 亿元" if etf.total_d5 >= 0
                else f"净卖出 {abs(etf.total_d5):,.0f} 亿元")
-    p_plain += ("判断政策底只看三件事：①最近3个月有没有降息/降准；"
-                "②宽基ETF有没有大额净买入（代表国家队等大资金在买）；③市场是不是已经跌了10%以上。"
+    p_plain += ("判断政策底看三层：①最近3个月有没有降息/降准；"
+                "②宽基ETF有没有大额净买入（代表国家队等大资金在买）；③市场是不是已经跌了10%以上；"
+                "④最近90天有没有已核实的高层级政策事件（国常会/汇金/国家队等）。"
                 f"最近一次降息是 {lpr_txt}，最近一次降准是 {rrr_txt}；"
-                f"宽基ETF最近20个交易日{d20_flow}，最近5个交易日{d5_flow}。")
+                f"宽基ETF最近20个交易日{d20_flow}，最近5个交易日{d5_flow}；"
+                f"政策事件：{event_txt}。")
+    # 本轮下行周期的锚点：52周高点。三个底各自看的时间尺度不同，必须写清楚。
+    win252 = s["close"].iloc[-252:]
+    hi_pos = int(np.argmax(win252.values))
+    hi_row = s.iloc[len(s) - len(win252) + hi_pos]
+    cycle_start = pd.Timestamp(hi_row["date"]).date()
+    cycle_high = float(hi_row["close"])
+    cycle_dd = float(s["drawdown_252"].iloc[-1])
+    policy_scope = (f"事件级：当前下行周期（{cycle_start} 高点以来）；"
+                    "通常领先市场底 1-3 个月")
+    market_scope = (f"价格级：本轮下行周期（{cycle_start} 高点 {cycle_high:,.0f} 以来，"
+                    f"回撤 {fmt(cycle_dd, '.1%')}）；确认看连续5日站上200日线")
+    earnings_scope = "季度级：当前盈利下行周期（月度数据，通常滞后市场底 1-2 个季度）"
     policy = BottomState(
         "政策底", p_status, p_tone, p_evidence,
         "政策底是“政策转向/托底动作”，不是价格低点。历史上政策底到市场底通常还要 1-3 个月，"
         "到盈利底 2-4 个季度；它的意义是降低系统性风险，不是让你立刻满仓。"
-        "本面板只用降准/降息、宽基ETF份额、回撤三项做代理，不含印花税、IPO节奏、汇金公告等事件——"
-        "真实政策底可能早于或晚于这里的读数。",
+        "量化代理用降准/降息、宽基ETF份额、回撤三项；另有一个手工维护的政策事件层"
+        "（国常会/汇金/国家队等），事件层只影响状态文字，不替代价格确认。",
         [("最近降息", f"{lpr_cut['date'].date()}（{lpr_tenor_txt}，{lpr_days} 个交易日前）" if lpr_cut is not None else "—"),
          ("最近降准", f"{rrr_cut['公布'].date()}（{rrr_days} 个交易日前）" if rrr_cut is not None else "—"),
          ("托底资金", f"20日 {fmt(etf.total_d20, '+.0f')} 亿元（分位 {fmt(etf.total_d20_pct, '.0%')}）；"
                       f"近5日 {fmt(etf.total_d5, '+.0f')} 亿元"),
-         ("市场压力", f"回撤 {fmt(s['drawdown_252'].iloc[-1], '+.1%')}")],
+         ("市场压力", f"回撤 {fmt(s['drawdown_252'].iloc[-1], '+.1%')}"),
+         ("政策事件", event_txt)],
         p_plain,
+        scope=policy_scope,
     )
 
     # 市场底
@@ -1045,6 +1120,7 @@ def build_bottoms(s: pd.DataFrame, indices: list, etf: EtfFlowPanel,
          ("站上MA20", "连续5日" if above_ma20_5 else "未满足"),
          ("广度修复", f"{fmt(breadth, '.0%')}，20日 {fmt(breadth_chg*100, '+.0f')}pp")],
         m_plain,
+        scope=market_scope,
     )
 
     # 盈利底
@@ -1092,6 +1168,7 @@ def build_bottoms(s: pd.DataFrame, indices: list, etf: EtfFlowPanel,
          ("3个月变化", fmt(chg3*100, "+.1f") + "pp"),
          ("数据", f"{m['date'].iloc[last_i].date()}（由指数/PE反推，非官方盈利）")],
         e_plain,
+        scope=earnings_scope,
     )
 
     phase = phase_text(p_status, m_status, e_status)

@@ -131,9 +131,11 @@ def _dim_card(d) -> str:
 
 def _bottom_card(b) -> str:
     rows = "".join(f"<tr><td class='nowrap muted'>{esc(k)}</td><td>{esc(v)}</td></tr>" for k, v in b.detail)
+    scope = f"<p class='scope'><b>口径：</b>{esc(b.scope)}</p>" if getattr(b, "scope", "") else ""
     return f"""
     <div class="bottom-card">
       <div class="card-head"><h3>{esc(b.name)}</h3>{badge(b.tone, b.status)}</div>
+      {scope}
       <p class="evidence">{esc(b.evidence)}</p>
       <div class="table-wrap"><table class="mini-table"><tbody>{rows}</tbody></table></div>
       <p class="meaning"><b>意味着什么：</b>{esc(b.meaning)}</p>
@@ -436,6 +438,8 @@ def render_text(pan: Panel) -> str:
     L.append("【三个底】")
     for b in (pan.bottoms.policy, pan.bottoms.market, pan.bottoms.earnings):
         L.append(f"{b.name} [{b.status}]")
+        if getattr(b, "scope", ""):
+            L.append(f"  口径：{b.scope}")
         L.append(f"  证据：{b.evidence}")
         L.append(f"  意义：{b.meaning}")
         for k, v in b.detail:

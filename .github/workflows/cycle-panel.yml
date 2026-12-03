@@ -2,15 +2,16 @@ name: A股周期面板
 
 # 每个 A 股交易日收盘后自动跑：刷新数据 → 生成面板 → 推飞书。
 # 跑在 GitHub 的服务器上，电脑关机也照跑；休市日由 run_daily.py 直接跳过。
-# 定时任务用 UTC 时间；北京时间 19:00 = UTC 11:00。注意：GitHub 对这个仓库的定时
-# 任务实测常晚 5~10 小时，19:00 的班次经常次日凌晨才启动。run_daily.py 因此按
-# “最近一个已收盘交易日 + 收盘 16 小时内送达”判断，不按当前钟点判断。
+# 定时任务用 UTC 时间；北京时间 17:00-21:30 = UTC 09:00-13:30。注意：GitHub 对
+# 这个仓库的定时任务实测常晚 5~22 小时，所以不押单个班次：每 30 分钟一班，
+# 数据发布后第一班推送，后面的班次看到“已推送”自动跳过。run_daily.py 只推最新
+# 完整面板，数据没出就跳过，绝不拿昨天的面板冒充今天。
 on:
   schedule:
-    # 主任务：北京时间 19:00
-    - cron: '0 11 * * 1-5'
-    # 重试：北京时间 19:10。上次已推送成功则直接跳过，不会重复发
-    - cron: '10 11 * * 1-5'
+    # GitHub 定时任务实测会晚 5~22 小时，押单个 19:00 班次会直接漏掉当天面板。
+    # 北京时间 17:00-21:30 每 30 分钟一班（UTC 09:00-13:30）：
+    # 数据发布后第一班推送，后面的班次看到“已推送”会直接跳过，不会重复发。
+    - cron: '*/30 9-13 * * 1-5'
   workflow_dispatch:
     inputs:
       force:
@@ -64,9 +65,11 @@ jobs:
             cycle-timing-
 
       - name: 以仓库记录为准恢复推送标记和状态基线
-        # 缓存可能比仓库旧；git 里的 last_push/panel_state 才是跨机器可信的那份
+        # 缓存可能比仓库旧；git 里的 last_push/panel_state 才是跨机器可信的那份。
+        # 直接取 origin/main 的最新版本，避免排队班次拿到旧标记后重复推送。
         run: |
-          git checkout -- cache/last_push.json cache/panel_state.json 2>/dev/null || true
+          git fetch origin main
+          git checkout origin/main -- cache/last_push.json cache/panel_state.json 2>/dev/null || true
 
       - name: 安装依赖
         run: pip install -r requirements.txt

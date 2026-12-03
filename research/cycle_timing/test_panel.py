@@ -336,6 +336,10 @@ def test_unknown_calendar_uses_index_data_before_pushing(monkeypatch):
         headline = "test"
 
         @staticmethod
+        def refresh():
+            pass
+
+        @staticmethod
         def run(**kwargs):
             class P:
                 date = pd.Timestamp("2026-11-13")
@@ -577,3 +581,98 @@ def test_failure_message_no_record():
     import notify_failure
     msg = notify_failure.build_message({}, date(2026, 11, 27), "URL")
     assert "未发出" in msg
+
+
+def test_failure_uuid_ignores_run_url():
+    """同一状态、不同 run id 的重试班次只应发一条通知。"""
+    import notify_failure
+    mark = {"panel_date": "2026-12-01", "pushed_at": "2026-12-02T16:39:33"}
+    a = notify_failure.build_message(mark, date(2026, 12, 2), "URL/runs/1", today="2026-12-02")
+    b = notify_failure.build_message(mark, date(2026, 12, 2), "URL/runs/2", today="2026-12-02")
+    assert notify_failure._dedupe_uuid(a) == notify_failure._dedupe_uuid(b)
+    assert notify_failure._dedupe_uuid(a) != notify_failure._dedupe_uuid("别的内容")
+
+
+def test_decide_action_matrix():
+    import run_daily
+    from datetime import date, datetime
+
+    # 当天刚收盘、数据源还没发布：不推旧面板
+    assert run_daily.decide_action(
+        date(2026, 12, 1), date(2026, 12, 2), date(2026, 11, 30),
+        datetime(2026, 12, 2, 16, 39), True, False) == "skip_wait"
+    # 次日凌晨数据已更新：正常推
+    assert run_daily.decide_action(
+        date(2026, 12, 1), date(2026, 12, 1), None,
+        datetime(2026, 12, 2, 2, 0), True, False) == "push_fresh"
+    # 同一份已推过：静默跳过
+    assert run_daily.decide_action(
+        date(2026, 12, 1), date(2026, 12, 1), date(2026, 12, 1),
+        datetime(2026, 12, 2, 2, 0), True, False) == "skip_already"
+    # 数据源落后一天：48 小时内补发
+    assert run_daily.decide_action(
+        date(2026, 12, 1), date(2026, 12, 2), None,
+        datetime(2026, 12, 3, 8, 0), True, False) == "push_catchup"
+    # 超过 48 小时：按失败告警
+    assert run_daily.decide_action(
+        date(2026, 12, 1), date(2026, 12, 2), None,
+        datetime(2026, 12, 4, 9, 0), True, False) == "fail_stale"
+    assert run_daily.decide_action(
+        date(2026, 12, 1), date(2026, 12, 1), None,
+        datetime(2026, 12, 2, 2, 0), False, False) == "fail_refresh"
+    assert run_daily.decide_action(
+        date(2026, 12, 1), date(2026, 12, 2), date(2026, 12, 1),
+        datetime(2026, 12, 2, 16, 39), True, True) == "push_fresh"
+
+
+def test_policy_status_uses_event_layer():
+    import panel_data as pdm
+    assert pdm.policy_status(3, False) == "确认"
+    assert pdm.policy_status(2, False) == "疑似"
+    assert pdm.policy_status(1, True) == "疑似"
+    assert pdm.policy_status(1, False) == "未出现"
+    assert pdm.policy_status(0, True) == "未出现"
+
+
+def test_policy_events_loaded_and_scoped():
+    import panel_data as pdm
+    events = pdm.load_policy_events(pd.Timestamp("2026-12-01"))
+    assert len(events) >= 1
+    assert pdm.policy_event_major(events)
+    old = pdm.load_policy_events(pd.Timestamp("2025-12-01"))
+    assert old.empty
+
+
+def test_each_bottom_has_cycle_scope():
+    pan = p.build_panel()
+    for b in (pan.bottoms.policy, pan.bottoms.market, pan.bottoms.earnings):
+        assert b.scope, f"{b.name} 缺少周期口径"
+    assert "本轮下行周期" in pan.bottoms.market.scope
+    assert "季度级" in pan.bottoms.earnings.scope
+
+
+def test_sse_margin_empty_is_not_fatal(monkeypatch):
+    import download_data as dd
+
+    def boom(**kwargs):
+        raise ValueError("Length mismatch")
+
+    monkeypatch.setattr(dd.ak, "stock_margin_sse", boom)
+    out = dd._sse_margin_range("20261203", "20261203")
+    assert out.empty
+
+
+def test_compose_margin_units_and_filter():
+    import download_data as dd
+    sse = pd.DataFrame({
+        "date": pd.to_datetime(["2026-12-01", "2026-12-02"]),
+        "balance": [1_100_000_000_000.0, 1_120_000_000_000.0],
+    })
+    szse = {
+        pd.Timestamp("2026-12-01"): 1_000_000_000_000.0,
+        # 12-02 深市缺失：该日应被跳过
+    }
+    out = dd.compose_margin(sse, szse)
+    assert len(out) == 1
+    assert out.iloc[0]["date"] == pd.Timestamp("2026-12-01")
+    assert out.iloc[0]["balance"] == pytest.approx(2_100_000_000_000.0)

@@ -71,6 +71,16 @@ def _post_json(url: str, payload: dict, headers: dict | None = None) -> dict:
         return json.loads(resp.read().decode("utf-8"))
 
 
+def _dedupe_uuid(text: str) -> str:
+    """同一状态的重复班次只发一条：忽略末尾带 run id 的 URL。
+
+    旧实现把整段 text 做 sha1，而 text 末尾是不同 run 的链接，
+    于是同一状态重试两次会发两条告警。
+    """
+    head = text.split("\n", 1)[0]
+    return "cycle-notify-" + hashlib.sha1(head.encode("utf-8")).hexdigest()[:20]
+
+
 def _send_text(text: str, creds: dict[str, str]) -> bool:
     app_id, secret = creds.get("FEISHU_APP_ID"), creds.get("FEISHU_APP_SECRET")
     chat = creds.get("FEISHU_CHAT_ID")
@@ -92,7 +102,7 @@ def _send_text(text: str, creds: dict[str, str]) -> bool:
         "receive_id": chat,
         "msg_type": "text",
         "content": json.dumps({"text": text}, ensure_ascii=False),
-        "uuid": "cycle-notify-" + hashlib.sha1(text.encode("utf-8")).hexdigest()[:20],
+        "uuid": _dedupe_uuid(text),
     }
     try:
         body = _post_json(

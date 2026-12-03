@@ -216,8 +216,11 @@ def _top_risk_lines(pan) -> list[str]:
 def _bottom_state_plain(b) -> str:
     """把“疑似 / 观察（未确认；强：X）”翻成一句人话。"""
     if b.name == "政策底":
-        return {"确认": "确认，三个迹象都出现了",
-                "疑似": "疑似，出现了两个迹象"}.get(b.status, "还没出现，托底迹象不足")
+        if b.status.startswith("确认"):
+            return "确认，量化三个迹象都出现了"
+        if b.status.startswith("疑似"):
+            return "疑似，政策在托底，量化条件还没全满足"
+        return "还没出现，托底迹象不足"
     if b.name == "市场底":
         if b.status.startswith("确认"):
             if "顶部风险" in b.status:
@@ -295,6 +298,8 @@ def _long_body(pan) -> list[str]:
         else:
             L.append(f"{b.name}：{_bottom_state_plain(b)}")
             L.append(b.plain or b.meaning)
+            if b.scope:
+                L.append(f"口径：{b.scope}")
         L.append("")
     L.append(f"现在走到哪一步：{pan.bottoms.phase.replace('磨底', '磨底（在底部附近反复震荡、还没转强）')}")
     L.append("")
@@ -381,7 +386,7 @@ def _data_dates_line(pan) -> str:
     return ("数据日期："
             f"指数 {_src('指数行情')}；PE估值 {_src('PE估值')}；"
             f"ETF份额 {_src('ETF份额')}；两融 {_src('两融')}；"
-            f"社融 {_src('社融')}；信用利差 {_src('信用利差')}。")
+            f"社融 {_src('社融')}；QVIX {_src('QVIX')}；信用利差 {_src('信用利差')}。")
 
 
 def build_long_message(pan) -> str:
@@ -430,6 +435,13 @@ def build_short_message(pan) -> str:
     L.append("■ 三个底")
     L.append("｜".join(f"{b.name} {_bottom_state_plain(b)}"
                       for b in (pan.bottoms.policy, pan.bottoms.market, pan.bottoms.earnings)))
+    ev = next((v for k, v in pan.bottoms.policy.detail if k == "政策事件"), "")
+    if ev and "无已核实" not in ev:
+        L.append("政策事件：" + ev.split("（")[0])
+    scopes = [f"{b.name}：{b.scope}" for b in
+              (pan.bottoms.policy, pan.bottoms.market, pan.bottoms.earnings) if b.scope]
+    if scopes:
+        L.append("口径：" + "；".join(scopes))
     L.append(f"现在走到哪一步：{pan.bottoms.phase}")
     L.append("")
 
@@ -497,6 +509,14 @@ def already_pushed(panel_date, run_date: date | None = None, fresh: bool = True)
         return not (fresh and d.get("fresh", True) is False)
     except Exception:
         return False
+
+
+def last_pushed() -> dict:
+    """读取推送标记；没有/损坏时返回空 dict（调用方按“没推过”处理）。"""
+    try:
+        return json.loads(MARK.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
 
 
 def mark_pushed(panel_date, run_date: date | None = None, fresh: bool = True) -> None:
