@@ -191,7 +191,10 @@ def test_panel_smoke():
         assert i.bottom_adj == pytest.approx(p.score(i.bottom_flags))
     assert pan.etf.date <= pan.date
     assert len(pan.etf.baskets) >= 4
-    assert [h.name for h in pan.health][:3] == ["指数行情", "成交额(沪深300)", "PE估值"]
+    health_names = [h.name for h in pan.health]
+    for key in ("指数行情", "指数行情(其余)", "成交额(沪深300)", "PE估值",
+                "PE估值(其余)", "LPR", "社融", "两融", "QVIX"):
+        assert key in health_names
     assert [b.name for b in (pan.bottoms.policy, pan.bottoms.market, pan.bottoms.earnings)] == \
         ["政策底", "市场底", "盈利底"]
 

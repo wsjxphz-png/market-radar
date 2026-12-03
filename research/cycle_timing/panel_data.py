@@ -1278,6 +1278,19 @@ def build_health(panel_date: pd.Timestamp) -> list[SourceHealth]:
         except Exception:
             return None
 
+    def min_last(paths, col):
+        """多文件取最旧日期；任一文件缺失/读不到就返回 None（不掩盖缺口）。"""
+        vals = []
+        for p in paths:
+            try:
+                v = last(p, col)
+            except Exception:
+                return None
+            if v is None:
+                return None
+            vals.append(pd.Timestamp(v))
+        return min(vals) if vals else None
+
     qvix_proxy = False
     try:
         qv = pd.read_csv(CACHE / "qvix.csv")
@@ -1287,9 +1300,16 @@ def build_health(panel_date: pd.Timestamp) -> list[SourceHealth]:
         pass
     items = [
         ("指数行情", last(CACHE / "index_hs300.csv", "date"), 3),
+        ("指数行情(其余)", min_last([
+            CACHE / "index_zz500.csv", CACHE / "index_zz1000.csv",
+            CACHE / "index_cyb.csv", CACHE / "index_sse.csv"], "date"), 3),
         ("成交额(沪深300)", last_amount(CACHE / "index_hs300.csv"), 3),
         ("PE估值", last(CACHE / "pe_hs300.csv", "date"), 5),
+        ("PE估值(其余)", min_last([
+            CACHE / "pe_zz500.csv", CACHE / "pe_zz1000.csv",
+            CACHE / "pe_cyb50.csv"], "date"), 5),
         ("10Y国债", last(CACHE / "bond_10y.csv", "date"), 3),
+        ("LPR", last(CACHE / "lpr.csv", "date"), 45),
         ("M1/M2", last(CACHE / "money_supply.csv", "month"), 45),
         ("社融", last(CACHE / "social_financing.csv", "month"), 45),
         ("信用利差", last_safe(CACHE / "credit_spread.csv", "date"), 5),
