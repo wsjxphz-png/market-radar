@@ -506,8 +506,11 @@ def build_short_message(pan) -> str:
 
 
 def build_message(pan) -> str:
-    """日卡默认短卡；保留这个入口，测试和 --dry-run 都走这里。"""
-    return build_short_message(pan)
+    """每日推送走完整版（2026-12-03 用户要求：以后每天推完整版）。
+
+    短卡 build_short_message 仍保留，供测试/临时查看。
+    """
+    return build_long_message(pan)
 
 
 def send_text(text: str, creds: dict[str, str]) -> bool:

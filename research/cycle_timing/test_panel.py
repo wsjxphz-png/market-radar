@@ -770,6 +770,15 @@ def test_panel_includes_huijin_tracker():
     assert pan.huijin.total_scale > 10000
 
 
+def test_daily_push_uses_full_message():
+    import push_feishu
+    pan = p.build_panel()
+    full = push_feishu.build_message(pan)
+    assert full == push_feishu.build_long_message(pan)
+    assert "五维体检" in full
+    assert len(full) > len(push_feishu.build_short_message(pan))
+
+
 def test_render_panel_with_huijin():
     import panel_render
     pan = p.build_panel()
