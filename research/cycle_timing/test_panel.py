@@ -770,6 +770,15 @@ def test_panel_includes_huijin_tracker():
     assert pan.huijin.total_scale > 10000
 
 
+def test_render_panel_with_huijin():
+    import panel_render
+    pan = p.build_panel()
+    txt = panel_render.render_text(pan)
+    html = panel_render.render_html(pan)
+    assert "国家队 ETF 持仓追踪" in txt
+    assert "国家队 ETF 持仓追踪" in html
+
+
 def test_cleanup_cache_only_removes_allowlisted(tmp_path, monkeypatch):
     import cleanup_cache
     monkeypatch.setattr(cleanup_cache, "CACHE", tmp_path)
