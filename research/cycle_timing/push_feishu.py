@@ -216,6 +216,8 @@ def _top_risk_lines(pan) -> list[str]:
 def _bottom_state_plain(b) -> str:
     """把“疑似 / 观察（未确认；强：X）”翻成一句人话。"""
     if b.name == "政策底":
+        if b.status.startswith("不适用"):
+            return "当前不适用（市场不在下跌周期）"
         if b.status.startswith("确认"):
             return "确认，量化三个迹象都出现了"
         if b.status.startswith("疑似"):

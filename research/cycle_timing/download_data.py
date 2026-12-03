@@ -4,15 +4,19 @@
 import re
 import time
 from pathlib import Path
+from urllib.parse import urljoin
 
 import akshare as ak
 import pandas as pd
+import requests
 
 BASE = Path(__file__).parent
 CACHE = BASE / "cache"
 CACHE.mkdir(parents=True, exist_ok=True)
 SECTOR_DIR = CACHE / "sectors"
 SECTOR_DIR.mkdir(parents=True, exist_ok=True)
+PBC_SOCIAL_INDEX = "https://www.pbc.gov.cn/diaochatongjisi/116219/116225/index.html"
+SOCIAL_HISTORY = BASE / "data" / "social_financing_history.csv"
 
 START = "20050101"
 END = "20261231"
@@ -104,19 +108,135 @@ def fetch_money():
     return out
 
 
+def _cn_num(s: str) -> int:
+    s = str(s).strip()
+    if s.isdigit():
+        return int(s)
+    digits = {"一": 1, "二": 2, "三": 3, "四": 4, "五": 5,
+              "六": 6, "七": 7, "八": 8, "九": 9, "十": 10}
+    if s == "十":
+        return 10
+    if "十" in s:
+        a, b = s.split("十", 1)
+        return (digits.get(a, 1) if a else 1) * 10 + (digits.get(b, 0) if b else 0)
+    return digits.get(s, 0)
+
+
+def _pbc_plain(html: str) -> str:
+    return re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", html))
+
+
+def parse_pbc_social(title: str, html: str) -> dict | None:
+    """从央行《金融统计数据报告》解析社融增量。
+
+    返回 {"year","month","kind","value"}：kind=monthly 是当月增量，
+    cumulative 是年初至今累计；单位万亿元。解析不到返回 None。
+    """
+    plain = _pbc_plain(html)
+    patterns = [
+        (r"(\d{4})年(\d{1,2})月份社会融资规模增量为([\d.]+)万亿元", "monthly", None),
+        (r"(\d{4})年前([一二三四五六七八九十]+|\d+)个月社会融资规模增量累计为([\d.]+)万亿元", "cumulative", "cn"),
+        (r"(\d{4})年一季度社会融资规模增量累计为([\d.]+)万亿元", "cumulative", 3),
+        (r"(\d{4})年上半年社会融资规模增量累计为([\d.]+)万亿元", "cumulative", 6),
+        (r"(\d{4})年前三季度社会融资规模增量累计为([\d.]+)万亿元", "cumulative", 9),
+        (r"(\d{4})年全年社会融资规模增量累计为([\d.]+)万亿元", "cumulative", 12),
+    ]
+    for pat, kind, month in patterns:
+        m = re.search(pat, plain)
+        if not m:
+            continue
+        if month == "cn":
+            return {"year": int(m.group(1)), "month": _cn_num(m.group(2)),
+                    "kind": kind, "value": float(m.group(3))}
+        if month is None:
+            return {"year": int(m.group(1)), "month": int(m.group(2)),
+                    "kind": kind, "value": float(m.group(3))}
+        return {"year": int(m.group(1)), "month": month,
+                "kind": kind, "value": float(m.group(2))}
+    return None
+
+
+def pbc_monthly_increments(rows: list[dict]) -> pd.DataFrame:
+    """把央行报告的累计值还原成单月增量（亿元）。"""
+    by_year: dict[int, dict[int, dict]] = {}
+    for r in rows:
+        if not r.get("year") or not r.get("month"):
+            continue
+        by_year.setdefault(int(r["year"]), {})[int(r["month"])] = r
+    out: list[dict] = []
+    for year, months in by_year.items():
+        prev_cum = None
+        for m in sorted(months):
+            r = months[m]
+            if r["kind"] == "monthly":
+                inc = r["value"]
+            elif m == 1 or prev_cum is None:
+                inc = r["value"] if m == 1 else None
+            else:
+                inc = r["value"] - prev_cum
+            prev_cum = r["value"]
+            if inc is None:
+                continue
+            out.append({"month": pd.Timestamp(year, m, 1) + pd.offsets.MonthEnd(0),
+                        "sz_inc": round(inc * 10000)})
+    if not out:
+        return pd.DataFrame(columns=["month", "sz_inc"])
+    return pd.DataFrame(out).sort_values("month").reset_index(drop=True)
+
+
+def fetch_pbc_social(max_reports: int = 30) -> pd.DataFrame:
+    """抓央行“数据解读”里的《金融统计数据报告》，补 MOFCOM 停更后的社融。
+
+    MOFCOM 的 shrzgmQuery 停在 2026-04；央行官网按月发布，文本里有
+    “前X个月累计为Y万亿元”，用累计差还原单月增量。
+    抓取失败时返回空表，调用方保留旧缓存，不让整次刷新失败。
+    """
+    try:
+        idx = requests.get(PBC_SOCIAL_INDEX, timeout=20,
+                           headers={"User-Agent": "Mozilla/5.0"})
+        idx.encoding = idx.apparent_encoding
+        links: list[tuple[str, str]] = []
+        for m in re.finditer(r'<a[^>]+href="([^"]+)"[^>]*>(.*?)</a>', idx.text, re.S):
+            href = m.group(1)
+            text = re.sub(r"<[^>]+>", "", m.group(2)).strip()
+            if "金融统计数据报告" in text and "地区" not in text:
+                links.append((text, urljoin(PBC_SOCIAL_INDEX, href)))
+        rows: list[dict] = []
+        for title, url in links[:max_reports]:
+            try:
+                r = requests.get(url, timeout=20, headers={"User-Agent": "Mozilla/5.0"})
+                r.encoding = r.apparent_encoding
+                parsed = parse_pbc_social(title, r.text)
+                if parsed:
+                    rows.append(parsed)
+            except Exception as exc:
+                print(f"  PBC report failed: {title[:24]} {type(exc).__name__}")
+        return pbc_monthly_increments(rows)
+    except Exception as exc:
+        print(f"  PBC social financing unavailable: {type(exc).__name__} {exc}")
+        return pd.DataFrame(columns=["month", "sz_inc"])
+
+
 def fetch_social():
     path = CACHE / "social_financing.csv"
     df = cached(path)
     if df is not None:
         return df
     print("fetch social financing")
+    # 仓库里带一份 MOFCOM 历史种子（截止 2026-04），再用央行报告补最新。
+    if SOCIAL_HISTORY.exists():
+        seed = pd.read_csv(SOCIAL_HISTORY, parse_dates=["month"])
+        save(seed, path)
+        update_social()
+        return pd.read_csv(path, parse_dates=["month"])
     raw = ak.macro_china_shrzgm()
     out = pd.DataFrame({
         "month": raw["月份"].map(parse_cn_month),
         "sz_inc": pd.to_numeric(raw["社会融资规模增量"], errors="coerce"),
     }).dropna(subset=["month"]).sort_values("month").reset_index(drop=True)
     save(out, path)
-    return out
+    update_social()
+    return pd.read_csv(path, parse_dates=["month"])
 
 
 def _sse_margin_range(start: str, end: str) -> pd.DataFrame:
@@ -341,16 +461,35 @@ def update_money():
 
 
 def update_social():
-    try:
-        raw = ak.macro_china_shrzgm()
-        out = pd.DataFrame({
-            "month": raw["月份"].map(parse_cn_month),
-            "sz_inc": pd.to_numeric(raw["社会融资规模增量"], errors="coerce"),
-        }).dropna(subset=["month"]).sort_values("month").reset_index(drop=True)
-        if len(out):
-            _replace(CACHE / "social_financing.csv", out)
-    except Exception as e:
-        print(f"  social financing unavailable: {type(e).__name__}")
+    path = CACHE / "social_financing.csv"
+    if path.exists():
+        old = pd.read_csv(path, parse_dates=["month"])
+    elif SOCIAL_HISTORY.exists():
+        old = pd.read_csv(SOCIAL_HISTORY, parse_dates=["month"])
+    else:
+        old = pd.DataFrame(columns=["month", "sz_inc"])
+    old = old.dropna(subset=["month"]).sort_values("month").reset_index(drop=True)
+    new = fetch_pbc_social()
+    if new.empty:
+        if old.empty:
+            # 央行抓不到、也没有种子：退回 MOFCOM 旧接口（虽然只到 2026-04）
+            try:
+                raw = ak.macro_china_shrzgm()
+                old = pd.DataFrame({
+                    "month": raw["月份"].map(parse_cn_month),
+                    "sz_inc": pd.to_numeric(raw["社会融资规模增量"], errors="coerce"),
+                }).dropna(subset=["month"]).sort_values("month").reset_index(drop=True)
+            except Exception as exc:
+                print(f"  social financing unavailable: {type(exc).__name__}")
+                return
+        if old.empty:
+            return
+        _replace(path, old)
+        return
+    # 重叠月份保留旧值（MOFCOM 的整数更精确），新月份用央行累计差补上。
+    merged = (pd.concat([old, new]).drop_duplicates("month", keep="first")
+              .sort_values("month").reset_index(drop=True))
+    _replace(path, merged)
 
 
 def update_credit_spread():

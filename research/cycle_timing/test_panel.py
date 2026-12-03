@@ -129,17 +129,25 @@ def test_lpr_cuts_include_5y_only():
     assert p.lpr_tenor(row) == "5Y"
 
 
-def test_attach_credit_ok_current_and_history():
+def test_attach_credit_ok_current_and_history(tmp_path, monkeypatch):
     sig = p.load_signal("hs300")
+    # 当前数据已补到 2026-10：最后一天仍在有效期内
     out = p.attach_credit_ok(sig).set_index("date")
-    social = pd.read_csv(p.CACHE / "social_financing.csv", parse_dates=["month"])
-    after = sig[sig["date"] > social["month"].max()].reset_index(drop=True)
-    assert len(after) > 70, "社融停更后交易日不足，测试前置条件失效"
-    near = after.iloc[10]["date"]   # 社融月后约 11 个交易日，仍可用
-    far = after.iloc[60]["date"]    # 约 61 个交易日，已过期
-    assert bool(out.loc[near, "credit_ok"]) is True
-    assert bool(out.loc[far, "credit_ok"]) is False
-    assert bool(out.iloc[-1]["credit_ok"]) is False
+    assert bool(out.iloc[-1]["credit_ok"]) is True
+    # 模拟旧版社融只到 2026-04-30：45 个交易日后应失效
+    social = pd.DataFrame({
+        "month": pd.date_range("2024-01-31", "2026-04-30", freq="ME"),
+        "sz_inc": 10000,
+    })
+    monkeypatch.setattr(p, "CACHE", tmp_path)
+    social.to_csv(tmp_path / "social_financing.csv", index=False)
+    out_old = p.attach_credit_ok(sig).set_index("date")
+    after = sig[sig["date"] > pd.Timestamp("2026-04-30")].reset_index(drop=True)
+    assert len(after) > 70
+    near = after.iloc[10]["date"]
+    far = after.iloc[60]["date"]
+    assert bool(out_old.loc[near, "credit_ok"]) is True
+    assert bool(out_old.loc[far, "credit_ok"]) is False
 
 
 def test_market_bottom_is_confirmed_once_trend_repairs():
@@ -632,6 +640,35 @@ def test_policy_status_uses_event_layer():
     assert pdm.policy_status(1, True) == "疑似"
     assert pdm.policy_status(1, False) == "未出现"
     assert pdm.policy_status(0, True) == "未出现"
+    # 不在下跌周期：政策底不适用，而不是“未出现”
+    assert pdm.policy_status(3, True, in_downcycle=False) == "不适用"
+
+
+def test_policy_event_major_uses_level():
+    import panel_data as pdm
+    assert pdm.policy_event_major(pd.DataFrame({"level": [3], "kind": ["supporting"], "confidence": ["high"]})) is False
+    assert pdm.policy_event_major(pd.DataFrame({"level": [2], "kind": ["major"], "confidence": ["medium"]})) is True
+    assert pdm.policy_event_major(pd.DataFrame({"level": [1], "kind": ["major"], "confidence": ["high"]})) is True
+
+
+def test_cycle_anchor_rolls_with_new_high():
+    import panel_data as pdm
+    dates = pd.date_range("2026-01-01", periods=300, freq="B")
+    close = pd.Series([100.0] * 300)
+    close.iloc[200] = 120.0   # 旧高点
+    close.iloc[280] = 130.0   # 新高：锚点应自动前移
+    drawdown = pd.Series([-0.12] * 300)
+    drawdown.iloc[-1] = -0.05  # 回撤不到 10%：不在下跌周期
+    s = pd.DataFrame({"date": dates, "close": close, "drawdown_252": drawdown})
+    start, high, dd, in_down = pdm.cycle_anchor(s)
+    assert start == dates[280].date()
+    assert high == pytest.approx(130.0)
+    assert in_down is False
+
+    s.loc[s.index[-1], "drawdown_252"] = -0.15
+    start2, high2, dd2, in_down2 = pdm.cycle_anchor(s)
+    assert start2 == dates[280].date()
+    assert in_down2 is True
 
 
 def test_policy_events_loaded_and_scoped():
@@ -660,6 +697,34 @@ def test_sse_margin_empty_is_not_fatal(monkeypatch):
     monkeypatch.setattr(dd.ak, "stock_margin_sse", boom)
     out = dd._sse_margin_range("20261203", "20261203")
     assert out.empty
+
+
+def test_parse_pbc_social_periods():
+    import download_data as dd
+    cases = [
+        ("<p>二、2026年1月份社会融资规模增量为7.22万亿元</p>", {"year": 2026, "month": 1, "kind": "monthly", "value": 7.22}),
+        ("<p>2026年前10个月社会融资规模增量累计为28.61万亿元</p>", {"year": 2026, "month": 10, "kind": "cumulative", "value": 28.61}),
+        ("<p>2026年前三季度社会融资规模增量累计为27.46万亿元</p>", {"year": 2026, "month": 9, "kind": "cumulative", "value": 27.46}),
+        ("<p>2026年上半年社会融资规模增量累计为20.84万亿元</p>", {"year": 2026, "month": 6, "kind": "cumulative", "value": 20.84}),
+        ("<p>2026年一季度社会融资规模增量累计为14.83万亿元</p>", {"year": 2026, "month": 3, "kind": "cumulative", "value": 14.83}),
+        ("<p>2025年全年社会融资规模增量累计为35.6万亿元</p>", {"year": 2025, "month": 12, "kind": "cumulative", "value": 35.6}),
+    ]
+    for html, expected in cases:
+        got = dd.parse_pbc_social("title", html)
+        assert got == expected, (html, got)
+
+
+def test_pbc_monthly_increments_from_cumulative():
+    import download_data as dd
+    rows = [
+        {"year": 2026, "month": 1, "kind": "monthly", "value": 7.22},
+        {"year": 2026, "month": 2, "kind": "cumulative", "value": 11.50},
+        {"year": 2026, "month": 3, "kind": "cumulative", "value": 14.83},
+        {"year": 2026, "month": 4, "kind": "cumulative", "value": 15.0},  # 4月单月 0.17
+    ]
+    out = dd.pbc_monthly_increments(rows)
+    assert len(out) == 4
+    assert out["sz_inc"].tolist() == [72200, 42800, 33300, 1700]
 
 
 def test_compose_margin_units_and_filter():

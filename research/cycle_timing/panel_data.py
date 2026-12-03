@@ -884,11 +884,32 @@ class BottomState:
 
 POLICY_EVENT_FILE = BASE / "data" / "policy_events.csv"
 POLICY_EVENT_WINDOW_DAYS = 90
+POLICY_LEVEL_LABELS = {
+    1: "政治局/中央经济工作会议级",
+    2: "国常会/国务院级",
+    3: "部委/交易所级",
+}
 
 
-def load_policy_events(panel_date: pd.Timestamp) -> pd.DataFrame:
-    """读取最近 90 天内已核实的政策事件；文件缺失/为空时返回空表。"""
-    cols = ["date", "event", "kind", "confidence", "source"]
+def cycle_anchor(s: pd.DataFrame) -> tuple:
+    """本轮下行周期的锚点：最近 252 个交易日的最高点。
+
+    返回 (高点日期, 高点, 当前回撤, 是否处于下行周期)。
+    锚点每天重算：创新高会自动前移；新高后再跌 10% 就是新一轮下行周期。
+    """
+    win = s["close"].iloc[-252:]
+    pos = int(np.argmax(win.values))
+    row = s.iloc[len(s) - len(win) + pos]
+    dd = float(s["drawdown_252"].iloc[-1])
+    return pd.Timestamp(row["date"]).date(), float(row["close"]), dd, dd <= -0.10
+
+
+def load_policy_events(panel_date: pd.Timestamp, since=None) -> pd.DataFrame:
+    """读取本轮下行周期内已核实的政策事件；文件缺失/为空时返回空表。
+
+    since 传入本轮高点日期时，只保留本轮周期内的事件；不传则退回最近 90 天。
+    """
+    cols = ["date", "event", "kind", "confidence", "level", "source"]
     if not POLICY_EVENT_FILE.exists():
         return pd.DataFrame(columns=cols)
     try:
@@ -899,24 +920,34 @@ def load_policy_events(panel_date: pd.Timestamp) -> pd.DataFrame:
         if c not in df.columns:
             df[c] = ""
     df = df[df["date"].notna()]
-    df = df[(df["date"] <= panel_date)
-            & (df["date"] >= panel_date - pd.Timedelta(days=POLICY_EVENT_WINDOW_DAYS))]
+    start = pd.Timestamp(since) if since is not None else (
+        panel_date - pd.Timedelta(days=POLICY_EVENT_WINDOW_DAYS))
+    df = df[(df["date"] <= panel_date) & (df["date"] >= start)]
     return df.sort_values("date").reset_index(drop=True)
 
 
 def policy_event_major(events: pd.DataFrame) -> bool:
+    """重大事件：level<=2（政治局/中央经济工作会议、国常会/国务院）优先；
+    旧数据没有 level 时退回 kind=major 且 confidence=high。"""
     if events is None or events.empty:
         return False
+    if "level" in events.columns:
+        lv = pd.to_numeric(events["level"], errors="coerce")
+        if lv.notna().any():
+            return bool((lv <= 2).any())
     return bool(((events["kind"].astype(str).str.strip() == "major")
                  & (events["confidence"].astype(str).str.strip() == "high")).any())
 
 
-def policy_status(n: int, major_event: bool) -> str:
+def policy_status(n: int, major_event: bool, in_downcycle: bool = True) -> str:
     """量化代理命中数 + 政策事件层。
 
     “确认”仍然要求三条量化代理全中；事件层只负责避免把“有高层级政策托底”
     误标成“未出现”。这样既不漏掉国常会/汇金这类事件，也不拿新闻替代价格确认。
+    不在下行周期（回撤 <10%）时，政策底这一项不适用。
     """
+    if not in_downcycle:
+        return "不适用"
     if n >= 3:
         return "确认"
     if n == 2 or (n == 1 and major_event):
@@ -988,15 +1019,26 @@ def build_bottoms(s: pd.DataFrame, indices: list, etf: EtfFlowPanel,
                    and etf.total_d20 > 0
                    and (pd.isna(etf.total_d5) or etf.total_d5 > 0))
     stress = bool(s["drawdown_252"].iloc[-1] <= -0.10)
-    events = load_policy_events(panel_date)
+    # 本轮下行周期的锚点：最近 252 个交易日最高点，每天重算（创新高自动前移）。
+    cycle_start, cycle_high, cycle_dd, in_downcycle = cycle_anchor(s)
+    events = load_policy_events(panel_date, since=cycle_start)
     major_event = policy_event_major(events)
-    event_txt = "近90天无已核实事件"
+    event_txt = "本轮下行周期内无已核实事件"
     if len(events):
         ev = events.iloc[-1]
+        try:
+            level = int(float(ev.get("level")))
+        except Exception:
+            level = None
+        tag = POLICY_LEVEL_LABELS.get(level, "") if level else ""
+        if not tag:
+            kind = str(ev.get("kind", "") or "").strip()
+            conf = str(ev.get("confidence", "") or "").strip()
+            tag = f"{kind}/{conf}" if kind else conf
         event_txt = (f"{pd.Timestamp(ev['date']).date()} {ev['event']}"
-                     f"（{ev['kind']}/{ev['confidence']}）")
+                     + (f"（{tag}）" if tag else ""))
     n = sum([easing, support, stress])
-    p_status = policy_status(n, major_event)
+    p_status = policy_status(n, major_event, in_downcycle)
     p_tone = "ok" if p_status == "确认" else ("watch" if p_status == "疑似" else "neutral")
     d5_read = ("仍在流入" if pd.notna(etf.total_d5) and etf.total_d5 > 0
                else "转为流出/暂停" if pd.notna(etf.total_d5) else "数据不足")
@@ -1012,7 +1054,10 @@ def build_bottoms(s: pd.DataFrame, indices: list, etf: EtfFlowPanel,
                if lpr_cut is not None else "没有记录")
     rrr_txt = (f"{rrr_cut['公布'].date()}（{rrr_days} 个交易日前）"
                if rrr_cut is not None else "没有记录")
-    if n == 3:
+    if not in_downcycle:
+        p_plain = (f"当前不在下跌周期（回撤 {fmt(cycle_dd, '.1%')}，未到 -10%），"
+                   "政策底这一项不适用；等下一轮下跌再看。")
+    elif n == 3:
         p_plain = ("三个量化迹象都出现了：最近3个月有降息或降准、国家托底资金在大额买入、市场也跌得够多。"
                    "政策底通常已经出现，但它是“政策开始托底”，不是价格最低点；"
                    "历史上从政策底到市场底，一般还要1到3个月。")
@@ -1020,7 +1065,7 @@ def build_bottoms(s: pd.DataFrame, indices: list, etf: EtfFlowPanel,
         p_plain = ("三个量化迹象里出现了两个，还差一个。可以理解为“政策已经在托底，但组合还不完整”，"
                    "它不代表价格已经见底。")
     elif major_event:
-        p_plain = ("量化迹象只出现了 1 个，但最近 90 天出现了高层级政策事件，"
+        p_plain = ("量化迹象只出现了 1 个，但本轮下行周期内出现了高层级政策事件，"
                    "说明政策已经在托底；量化组合还不完整，所以标为“疑似”，不是“确认”。")
     else:
         p_plain = f"三个量化迹象里只出现了 {n} 个，政策托底的信号还不明显。"
@@ -1032,19 +1077,14 @@ def build_bottoms(s: pd.DataFrame, indices: list, etf: EtfFlowPanel,
                else f"净卖出 {abs(etf.total_d5):,.0f} 亿元")
     p_plain += ("判断政策底看三层：①最近3个月有没有降息/降准；"
                 "②宽基ETF有没有大额净买入（代表国家队等大资金在买）；③市场是不是已经跌了10%以上；"
-                "④最近90天有没有已核实的高层级政策事件（国常会/汇金/国家队等）。"
+                "④本轮下行周期内有没有已核实的高层级政策事件（政治局/中央经济工作会议/国常会/汇金等）。"
                 f"最近一次降息是 {lpr_txt}，最近一次降准是 {rrr_txt}；"
                 f"宽基ETF最近20个交易日{d20_flow}，最近5个交易日{d5_flow}；"
                 f"政策事件：{event_txt}。")
-    # 本轮下行周期的锚点：52周高点。三个底各自看的时间尺度不同，必须写清楚。
-    win252 = s["close"].iloc[-252:]
-    hi_pos = int(np.argmax(win252.values))
-    hi_row = s.iloc[len(s) - len(win252) + hi_pos]
-    cycle_start = pd.Timestamp(hi_row["date"]).date()
-    cycle_high = float(hi_row["close"])
-    cycle_dd = float(s["drawdown_252"].iloc[-1])
-    policy_scope = (f"事件级：当前下行周期（{cycle_start} 高点以来）；"
-                    "通常领先市场底 1-3 个月")
+    policy_scope = (
+        f"事件级：本轮下行周期（{cycle_start} 高点以来）；通常领先市场底 1-3 个月"
+        if in_downcycle else
+        f"事件级：当前不在下跌周期（回撤 {fmt(cycle_dd, '.1%')}），政策底不适用")
     market_scope = (f"价格级：本轮下行周期（{cycle_start} 高点 {cycle_high:,.0f} 以来，"
                     f"回撤 {fmt(cycle_dd, '.1%')}）；确认看连续5日站上200日线")
     earnings_scope = "季度级：当前盈利下行周期（月度数据，通常滞后市场底 1-2 个季度）"
@@ -1053,7 +1093,8 @@ def build_bottoms(s: pd.DataFrame, indices: list, etf: EtfFlowPanel,
         "政策底是“政策转向/托底动作”，不是价格低点。历史上政策底到市场底通常还要 1-3 个月，"
         "到盈利底 2-4 个季度；它的意义是降低系统性风险，不是让你立刻满仓。"
         "量化代理用降准/降息、宽基ETF份额、回撤三项；另有一个手工维护的政策事件层"
-        "（国常会/汇金/国家队等），事件层只影响状态文字，不替代价格确认。",
+        "（政治局/中央经济工作会议/国常会/汇金等），事件层按本轮下行周期过滤，"
+        "只影响状态文字，不替代价格确认。",
         [("最近降息", f"{lpr_cut['date'].date()}（{lpr_tenor_txt}，{lpr_days} 个交易日前）" if lpr_cut is not None else "—"),
          ("最近降准", f"{rrr_cut['公布'].date()}（{rrr_days} 个交易日前）" if rrr_cut is not None else "—"),
          ("托底资金", f"20日 {fmt(etf.total_d20, '+.0f')} 亿元（分位 {fmt(etf.total_d20_pct, '.0%')}）；"
@@ -1184,6 +1225,9 @@ def phase_text(p_status: str, m_status: str, e_status: str) -> str:
     """
     pk, mk, ek = state_key(p_status), state_key(m_status), state_key(e_status)
     watching = mk.startswith("观察")
+    if pk == "不适用" and watching:
+        return (f"当前不在下跌周期（政策底不适用），市场底在观察区（盈利底{ek}）："
+                "按趋势规则处理，不按“政策底”判断。")
     if pk == "确认" and mk == "未出现":
         return f"政策底已确认，市场底未确认，盈利底{ek}：处于“托底—磨底”阶段。"
     if pk in ("确认", "疑似") and watching:
