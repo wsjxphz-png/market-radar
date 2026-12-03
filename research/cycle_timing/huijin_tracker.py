@@ -189,6 +189,10 @@ def build_huijin_panel() -> HuijinPanel | None:
         "口径：保守=只算汇金投资+汇金资管；中性=再加汇金资管单一资管计划；"
         "激进=再加国新/诚通（当前未纳入）。",
     ]
+    missing_data = len(base) - len(funds)
+    if missing_data:
+        notes.append(f"{missing_data} 只ETF 日频份额/价格暂缺，未纳入估算"
+                     "（数据源恢复后自动补）。")
     missing = sum(1 for f in funds if f.baseline <= 0)
     if missing:
         notes.append(f"{missing} 只未在前十名持有人中披露汇金底仓，底仓按 0 计，"

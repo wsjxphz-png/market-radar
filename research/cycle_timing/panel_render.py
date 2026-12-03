@@ -157,10 +157,10 @@ def _huijin_html(h) -> str:
 <h2>国家队 ETF 持仓追踪（估算，保守口径）</h2>
 <div class="flow-summary">
   <div class="stat"><div class="label">估算持仓</div><div class="value">{h.est_value:,.0f} 亿</div>
-    <div class="meta">占16只宽基ETF规模 {h.nt_share:.1%}</div></div>
+    <div class="meta">占{h.n_funds}只宽基ETF规模 {h.nt_share:.1%}</div></div>
   <div class="stat"><div class="label">较前一日</div><div class="value {cls_sign(h.day_change)}">{h.day_change:+,.0f} 亿</div>
     <div class="meta">份额效应 {h.share_effect:+,.0f} · 价格效应 {h.price_effect:+,.0f}</div></div>
-  <div class="stat"><div class="label">16只总规模</div><div class="value">{h.total_scale:,.0f} 亿</div>
+  <div class="stat"><div class="label">{h.n_funds}只总规模</div><div class="value">{h.total_scale:,.0f} 亿</div>
     <div class="meta">当日净申赎 {h.flow_today:+,.0f} 亿（沪 {h.flow_sh_today:+,.0f} / 深 {h.flow_sz_today:+,.0f}）</div></div>
 </div>
 <div class="method"><ul>
@@ -499,10 +499,10 @@ def render_text(pan: Panel) -> str:
     hj = getattr(pan, "huijin", None)
     if hj is not None:
         L.append("【国家队 ETF 持仓追踪（估算，保守口径）】")
-        L.append(f"估算持仓 {hj.est_value:,.0f} 亿（占16只规模 {hj.nt_share:.1%}）；"
+        L.append(f"估算持仓 {hj.est_value:,.0f} 亿（占{h.n_funds}只规模 {hj.nt_share:.1%}）；"
                  f"较前一日 {hj.day_change:+,.0f} 亿（份额 {hj.share_effect:+,.0f}，"
                  f"价格 {hj.price_effect:+,.0f}）")
-        L.append(f"16只总规模 {hj.total_scale:,.0f} 亿；日净申赎 {hj.flow_today:+,.0f} 亿"
+        L.append(f"{h.n_funds}只总规模 {hj.total_scale:,.0f} 亿；日净申赎 {hj.flow_today:+,.0f} 亿"
                  f"（沪 {hj.flow_sh_today:+,.0f} / 深 {hj.flow_sz_today:+,.0f}）；"
                  f"7月以来 {hj.flow_since_july:+,.0f} 亿；近20日 {hj.flow_20d:+,.0f} 亿")
         L.append(f"近5日方向：{'、'.join(f'{n} {v:+,.0f}' for n, v in hj.by_index_5d[:5])}")

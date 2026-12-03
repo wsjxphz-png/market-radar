@@ -278,10 +278,10 @@ def _huijin_lines(h) -> list[str]:
         L.append("· 底仓数据未准备好（data/huijin_baseline.csv 缺失）")
         L.append("")
         return L
-    L.append(f"估算持仓 {h.est_value:,.0f} 亿元（占16只宽基ETF规模 {h.nt_share:.1%}）；"
+    L.append(f"估算持仓 {h.est_value:,.0f} 亿元（占{h.n_funds}只宽基ETF规模 {h.nt_share:.1%}）；"
              f"较前一日 {h.day_change:+,.0f} 亿元（份额效应 {h.share_effect:+,.0f}，"
              f"价格效应 {h.price_effect:+,.0f}）。")
-    L.append(f"16只总规模 {h.total_scale:,.0f} 亿元；当日一级净申赎 {h.flow_today:+,.0f} 亿元"
+    L.append(f"{h.n_funds}只总规模 {h.total_scale:,.0f} 亿元；当日一级净申赎 {h.flow_today:+,.0f} 亿元"
              f"（沪市 {h.flow_sh_today:+,.0f} / 深市 {h.flow_sz_today:+,.0f}）。")
     rank_txt = f"净赎回第{h.rank_105}" if h.rank_105 else "净申购"
     L.append(f"近105个交易日：{rank_txt}；日均绝对额 {h.avg_abs_105:.0f} 亿元；"
@@ -302,9 +302,9 @@ def _huijin_short_lines(h) -> list[str]:
     if h is None:
         return []
     L = ["■ 国家队ETF（估算，保守）"]
-    L.append(f"估算持仓 {h.est_value:,.0f} 亿元（占16只规模 {h.nt_share:.1%}）；"
+    L.append(f"估算持仓 {h.est_value:,.0f} 亿元（占{h.n_funds}只规模 {h.nt_share:.1%}）；"
              f"今日 {h.day_change:+,.0f} 亿元（份额 {h.share_effect:+,.0f}，"
-             f"价格 {h.price_effect:+,.0f}）；16只合计 {h.flow_today:+,.0f} 亿元")
+             f"价格 {h.price_effect:+,.0f}）；{h.n_funds}只合计 {h.flow_today:+,.0f} 亿元")
     dirs = "、".join(f"{name} {_amt(v)}" for name, v in h.by_index_5d[:5])
     L.append(f"近5日：{dirs}（亿元）")
     L.append("估算：底仓取汇金定期报告，按每日ETF份额滚动；假设大额申赎来自汇金，不是官方实时披露。")

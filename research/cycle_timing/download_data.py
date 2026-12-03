@@ -7,6 +7,7 @@ from pathlib import Path
 from urllib.parse import urljoin
 
 import akshare as ak
+import numpy as np
 import pandas as pd
 import requests
 
@@ -675,6 +676,21 @@ def update_margin():
     _replace(path, out)
 
 
+def realized_vol_proxy(day, window: int = 20) -> float | None:
+    """SSE 期权接口不可达时的兜底：沪深300 20日已实现波动率（年化%）。
+
+    和 QVIX 同一量级，但它是“已实现”不是“隐含”，只在源不可达时用，并在面板标注。
+    """
+    try:
+        df = pd.read_csv(CACHE / "index_hs300.csv", parse_dates=["date"]).sort_values("date")
+        s = df.set_index("date")["close"].astype(float)
+        rv = np.log(s).diff().rolling(window).std() * np.sqrt(252) * 100
+        sub = rv[rv.index <= pd.Timestamp(day)].dropna()
+        return round(float(sub.iloc[-1]), 4) if len(sub) else None
+    except Exception:
+        return None
+
+
 def update_qvix():
     path = CACHE / "qvix.csv"
     if not path.exists():
@@ -708,8 +724,12 @@ def update_qvix():
         rows = []
         for d in missing:
             v = fetch_sse_iv_proxy(d)
+            source = "iv_proxy"
+            if v is None:
+                v = realized_vol_proxy(d)
+                source = "rv_proxy"
             if v is not None:
-                rows.append({"date": d, "qvix": v, "source": "iv_proxy"})
+                rows.append({"date": d, "qvix": v, "source": source})
         if rows:
             print(f"  QVIX proxy filled {len(rows)} days")
             merged = pd.concat([merged, pd.DataFrame(rows)]).drop_duplicates("date", keep="last")

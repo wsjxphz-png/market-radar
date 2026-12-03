@@ -62,9 +62,18 @@ def trading_dates(start: str, end: str) -> list[pd.Timestamp]:
 
 
 def load_cache() -> pd.DataFrame:
-    path = CACHE / "etf_shares.csv"
-    if path.exists():
-        df = pd.read_csv(path, parse_dates=["date"], dtype={"code": str})
+    # 仓库里的种子含 16 只 ETF 的历史（2025-11 起），避免 GitHub 首次跑时
+    # 为补新代码而逐日重抓 260+ 个交易日；缓存里的新数据优先。
+    seed = BASE / "data" / "etf_shares_seed.csv"
+    frames = []
+    for path in (seed, CACHE / "etf_shares.csv"):
+        if path.exists():
+            try:
+                frames.append(pd.read_csv(path, parse_dates=["date"], dtype={"code": str}))
+            except Exception:
+                pass
+    if frames:
+        df = pd.concat(frames, ignore_index=True)
         return df.drop_duplicates(subset=["date", "code"], keep="last")
     return pd.DataFrame({
         "date": pd.Series(dtype="datetime64[ns]"),
@@ -120,9 +129,19 @@ def fetch_sse(dates: list[pd.Timestamp], have: pd.DataFrame) -> pd.DataFrame:
 
 
 def fetch_szse(start: str, end: str) -> pd.DataFrame:
-    """SZSE 支持区间查询，单次不超过 6 个月。"""
+    """SZSE 支持区间查询，单次不超过 6 个月；连接重置重试一次。"""
     print(f"SZSE: {start} -> {end}")
-    raw = ak.fund_scale_daily_szse(start_date=start, end_date=end, symbol="ETF")
+    raw = None
+    for attempt in range(2):
+        try:
+            raw = ak.fund_scale_daily_szse(start_date=start, end_date=end, symbol="ETF")
+            break
+        except Exception as exc:
+            if attempt == 0:
+                print(f"  SZSE retry {start}->{end}: {type(exc).__name__}")
+                time.sleep(2)
+                continue
+            raise
     if raw is None or len(raw) == 0:
         return pd.DataFrame()
     raw["基金代码"] = raw["基金代码"].astype(str).str.zfill(6)

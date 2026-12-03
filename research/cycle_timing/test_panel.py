@@ -717,6 +717,16 @@ def test_parse_pbc_social_periods():
         assert got == expected, (html, got)
 
 
+def test_realized_vol_proxy(tmp_path, monkeypatch):
+    import download_data as dd
+    monkeypatch.setattr(dd, "CACHE", tmp_path)
+    dates = pd.date_range("2026-01-01", periods=40, freq="B")
+    close = pd.Series([100.0 + (i % 2) * 5 for i in range(40)])
+    pd.DataFrame({"date": dates, "close": close}).to_csv(tmp_path / "index_hs300.csv", index=False)
+    v = dd.realized_vol_proxy(dates[-1])
+    assert v is not None and v > 0
+
+
 def test_huijin_tracker_estimate_and_floor(tmp_path, monkeypatch):
     import huijin_tracker as ht
     monkeypatch.setattr(ht, "CACHE", tmp_path)
