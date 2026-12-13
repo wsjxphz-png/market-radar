@@ -532,6 +532,12 @@ def test_push_message_adapts_to_confirmed_market_bottom():
     # 短卡也要给出确认后的下一步
     short = push_feishu.build_short_message(pan)
     assert "市场底已经确认" in short
+    # 紧凑日报：市场已修复后，政策底不能再写“疑似/未出现”；混态要限定“并非全部修复”
+    compact = push_feishu.build_compact_message(pan)
+    assert "政策底｜不适用（市场已修复" in compact
+    assert "政策底｜疑似" not in compact
+    assert "不再跟踪" in compact
+    assert "并非全部修复" in compact
 
 
 def test_headline_warns_when_top_risk_builds():
@@ -770,13 +776,145 @@ def test_panel_includes_huijin_tracker():
     assert pan.huijin.total_scale > 10000
 
 
-def test_daily_push_uses_full_message():
+def test_daily_push_uses_compact_message():
     import push_feishu
     pan = p.build_panel()
-    full = push_feishu.build_message(pan)
-    assert full == push_feishu.build_long_message(pan)
-    assert "五维体检" in full
-    assert len(full) > len(push_feishu.build_short_message(pan))
+    msg = push_feishu.build_message(pan)
+    assert msg == push_feishu.build_compact_message(pan)
+    for key in ("■ 结论", "■ 指数", "■ 顶部风险", "■ 三个底", "■ 大资金",
+                "■ 国家队ETF持仓", "■ 五维", "数据日期"):
+        assert key in msg
+    # 比完整版短，但仍比只留决策项的短卡信息多；同时守住长度上限
+    assert len(msg) < len(push_feishu.build_long_message(pan))
+    assert len(msg) > len(push_feishu.build_short_message(pan))
+    assert len(msg) <= 3600, f"紧凑日报又变长了: {len(msg)} 字符"
+
+
+def test_daily_compact_message_keeps_full_version_numbers():
+    """用户要求“字数减、信息量不减”：完整版里的每个数字都要在日报里。"""
+    import re
+    import push_feishu
+    pan = p.build_panel()
+    compact = push_feishu.build_compact_message(pan)
+    full = push_feishu.build_long_message(pan)
+    pat = re.compile(r"[-+]?\d[\d,]*(?:\.\d+)?%?")
+
+    def toks(text: str) -> set[str]:
+        return {m.replace(",", "").lstrip("+").lstrip("-") for m in pat.findall(text)}
+
+    missing = toks(full) - toks(compact)
+    assert not missing, f"紧凑日报缺少完整版中的数字: {sorted(missing)}"
+
+
+def test_daily_compact_message_keeps_key_values():
+    import push_feishu
+    pan = p.build_panel()
+    msg = push_feishu.build_compact_message(pan)
+    assert f"{pan.indices[0].close:,.2f}" in msg
+    assert f"{pan.huijin.est_value:,.0f}" in msg
+    assert f"{pan.huijin.flow_since_july:+,.0f}" in msg
+    assert f"{pan.etf.total_d20:+,.0f}" in msg
+
+
+def test_compact_dimensions_are_state_aware():
+    """五维结论必须跟 status/tone 走，不能把“底部阶段”的判断写死。"""
+    import push_feishu
+
+    class D:
+        def __init__(self, name, tone, summary):
+            self.name, self.tone, self.summary = name, tone, summary
+            self.items = []
+
+    breadth = D("广度/趋势", "ok", "大多数行业和指数的方向差不多，市场内部没有明显的恶化或改善。")
+    sentiment = D("情绪/仓位", "ok", "情绪不狂热也不恐慌：单看情绪没有明显信号。")
+    trend = D("趋势/位置", "ok", "价格在200日线上方、而且离得不远，趋势健康，可以按规则持有。")
+    b = push_feishu._dim_compact_line(breadth)
+    s = push_feishu._dim_compact_line(sentiment)
+    t = push_feishu._dim_compact_line(trend)
+    assert "内部极弱" not in b and "大多数行业" in b
+    assert "回升超10pp" not in b
+    assert "去杠杆" not in s and "不狂热" in s
+    assert "趋势转弱" not in t and "趋势健康" in t
+
+
+def test_compact_index_uses_actual_action():
+    """强观察但价格已在200日线上方时，动作必须是“持有”，不能写“等站上”。"""
+    import push_feishu
+    from types import SimpleNamespace
+
+    i = SimpleNamespace(
+        name="沪深300", close=4100.0, chg1=0.01,
+        state="底部观察区（强）", ma200=4000.0, drawdown_252=-0.05,
+        bottom_flags={"估值": True, "信用": True, "广度": True, "趋势": True, "情绪": False},
+        action="持有：趋势向上且top<0.6")
+    line = push_feishu._index_compact_line(i)
+    assert "持有" in line and "等站上200日线" not in line
+    assert "200日线上2.5%" in line
+
+
+def test_compact_policy_without_major_event_does_not_claim_one():
+    import push_feishu
+    from panel_data import BottomState
+
+    b = BottomState(
+        name="政策底", status="疑似", tone="watch",
+        evidence=("降准/降息：90日内无；宽基ETF 20日净申购 +100 亿元（历史分位 50%），"
+                  "近5日 +10 亿元；沪深300距52周高点 -12%；政策事件：无已核实事件。"),
+        meaning="",
+        detail=[("最近降息", "2025-05-20（376 个交易日前）"),
+                ("最近降准", "2025-05-07（385 个交易日前）"),
+                ("托底资金", "20日 +100 亿元（分位 50%）；近5日 +10 亿元"),
+                ("市场压力", "回撤 -12%"),
+                ("政策事件", "无已核实事件")],
+        scope="事件级：本轮下行周期", plain="")
+    line = push_feishu._bottom_compact_line(b)
+    assert "有高层级政策事件" not in line
+    assert "疑似（量化条件不齐）" in line
+
+
+def test_compact_message_handles_missing_huijin():
+    import push_feishu
+    pan = p.build_panel()
+    pan.huijin = None
+    msg = push_feishu.build_compact_message(pan)
+    assert "底仓数据未准备好" in msg
+    assert "None" not in msg
+
+
+def test_compact_headline_does_not_claim_strong_index_below_ma200():
+    """强观察指数已站上200日线时，结论不能再说“趋势没修复”。"""
+    import push_feishu
+    pan = p.build_panel()
+    strong = next(i for i in pan.indices if "强" in i.state)
+    strong.close = strong.ma200 * 1.02
+    strong.action = "持有：趋势向上且top<0.6"
+    text = "\n".join(push_feishu._decision_lines(pan))
+    assert "已站上200日线" in text
+    assert "趋势没修复，不是买点" not in text
+
+
+def test_compact_huijin_notes_fallback_is_honest():
+    import push_feishu
+    pan = p.build_panel()
+    pan.huijin.notes = pan.huijin.notes[:4]
+    text = "\n".join(push_feishu._huijin_compact_lines(pan.huijin))
+    assert "无披露底仓按0计" not in text
+
+
+def test_compact_handles_empty_flags_and_nan_flow():
+    import push_feishu
+    from types import SimpleNamespace
+
+    i = SimpleNamespace(
+        name="X", close=100.0, chg1=float("nan"), state="趋势正常",
+        ma200=float("nan"), drawdown_252=float("nan"),
+        bottom_flags={}, action="持有：趋势向上且top<0.6")
+    line = push_feishu._index_compact_line(i)
+    assert "见底—" in line and "0/0" not in line
+    pan = p.build_panel()
+    pan.etf.total_d5 = float("nan")
+    msg = push_feishu.build_compact_message(pan)
+    assert "近5日—亿" not in msg
 
 
 def test_render_panel_with_huijin():

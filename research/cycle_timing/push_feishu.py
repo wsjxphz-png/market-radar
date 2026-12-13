@@ -320,7 +320,7 @@ def _huijin_short_lines(h) -> list[str]:
 
 
 def _long_body(pan) -> list[str]:
-    """完整版内容（周报和人工查阅用）；日卡走 build_short_message。"""
+    """完整版内容（周报和人工查阅用）；日报走 build_compact_message。"""
     L: list[str] = []
 
     L.append("■ 今日变化（和上次比）")
@@ -429,6 +429,387 @@ def _watch_lines(pan) -> list[str]:
     return out
 
 
+def _index_compact_line(i) -> str:
+    """指数一行：价格、状态、见底条件、趋势位置、动作。"""
+    flags = getattr(i, "bottom_flags", {}) or {}
+    hit = sum(1 for v in flags.values() if v)
+    total = len(flags)
+    hit_txt = f"{hit}/{total}" if total else "—"
+    chg = "—" if pd.isna(i.chg1) else f"{'涨' if i.chg1 >= 0 else '跌'}{abs(i.chg1) * 100:.2f}%"
+    if pd.isna(i.ma200):
+        gap = "200日线—"
+    elif i.close < i.ma200:
+        gap = f"200日线下{abs(i.close / i.ma200 - 1) * 100:.1f}%"
+    else:
+        gap = f"200日线上{(i.close / i.ma200 - 1) * 100:.1f}%"
+    dd = ("距高点—" if pd.isna(i.drawdown_252)
+          else f"高点下方{abs(i.drawdown_252) * 100:.1f}%")
+    action = getattr(i, "action", "") or ""
+    if action.startswith("退出"):
+        act = "防守/减仓"
+    elif action.startswith("底部观察"):
+        act = "等站上200日线5日+顶部风险<0.4"
+    elif action.startswith("持有"):
+        act = "持有"
+    elif action.startswith("防守"):
+        act = "防守"
+    else:
+        act = action or "—"
+    state = (i.state.replace("底部观察区（弱）", "弱观察")
+             .replace("底部观察区（强）", "强观察")
+             .replace("底部观察区", "底部观察"))
+    return (f"{i.name} {i.close:,.2f}（{chg}）｜{state}（见底{hit_txt}）"
+            f"｜{gap}｜{dd}｜{act}")
+
+
+def _top_compact_lines(pan) -> list[str]:
+    """顶部风险按“亮灯数+触发项+结论”分组，避免同一句话重复四遍。"""
+    groups: dict[tuple, list[str]] = {}
+    for i in pan.indices:
+        flags = getattr(i, "top_flags", {}) or {}
+        if not flags:
+            groups.setdefault(("数据不足",), []).append(i.name)
+            continue
+        lit = [k for k, v in flags.items() if v]
+        key = (len(lit), len(flags), tuple(lit), _top_verdict(i, len(lit), len(flags)))
+        groups.setdefault(key, []).append(i.name)
+    out: list[str] = []
+    for key, names in groups.items():
+        if key[0] == "数据不足":
+            out.append(f"{'、'.join(names)}：风险数据不足，这次不判断。")
+            continue
+        n, total, lit, verdict = key
+        flags_txt = "、".join(TOP_LABELS.get(k, k) for k in lit) or "无"
+        label = f"{len(names)}个指数" if len(names) == len(pan.indices) else "、".join(names)
+        out.append(f"{label}：{n}/{total}（{flags_txt}）→{verdict}")
+    return out
+
+
+BOTTOM_MEANING = {
+    "政策底": "政策托底≠价格低点，疑似=有高层级政策事件但量化条件不齐",
+    "市场底": "观察区不是买点，确认需连续5日站上200日线，之后顶部风险<0.4才适合加仓",
+    "盈利底": "盈利仍在变差=反弹缺基本面支撑，容易反复",
+}
+
+
+def _bottom_compact_line(b) -> str:
+    d = dict(b.detail)
+    if b.name == "政策底":
+        if b.status.startswith("不适用"):
+            return f"政策底｜不适用（当前不在下跌周期）｜{b.scope}"
+        raw_event = d.get("政策事件", "")
+        has_event = bool(raw_event) and "无已核实" not in raw_event
+        if b.status.startswith("疑似"):
+            state = ("疑似（量化条件不齐，但有高层级政策事件）" if has_event
+                     else "疑似（量化条件不齐）")
+        else:
+            state = b.status
+        cut = (d.get("最近降息", "—").replace("（1Y+5Y，", "（")
+               .replace(" 个交易日前", "日前"))
+        cut2 = d.get("最近降准", "—").replace(" 个交易日前", "日前")
+        ev = b.evidence.replace("降准/降息：", "").replace(
+            "；宽基ETF", f"（最近降息{cut}、降准{cut2}）；宽基ETF", 1)
+        ev = (ev.replace("研究持续深化资本市场投融资综合改革", "深化资本市场改革")
+              .replace("（首提“国家队”稳市、优化汇金类“平准基金”功能）",
+                       "（提“国家队”稳市/汇金“平准基金”）")
+              .replace("（国常会/国务院级）", "")
+              .replace(" 亿元", "亿").replace("（历史分位 ", "（分位")
+              .replace("，近5日 ", "、5日").replace("日 +", "日+").rstrip("。"))
+        return (f"政策底｜{state}｜{ev}｜{b.scope}｜政策托底≠价格底")
+    if b.name == "市场底":
+        low = d.get("60日低点", "—").replace(" 个交易日", "个交易日")
+        breadth = d.get("广度修复", "—").replace("20日 -1pp", "20日-1pp")
+        if b.status.startswith("确认"):
+            tail = "趋势已修复，顶部风险<0.4才可加仓"
+        elif b.status.startswith("观察"):
+            tail = "观察区≠买点，历史上还可能继续跌；确认后顶部风险<0.4才可加仓"
+        else:
+            tail = "未进观察区，下跌可能没走完；确认看连续5日站上200日线"
+        return (f"市场底｜{b.status}｜60日低点{low}；"
+                f"站上20日线{d.get('站上MA20', '—')}；广度{breadth}；"
+                f"站上200日线5日：{'是' if b.status.startswith('确认') else '否'}"
+                f"｜{b.scope}｜{tail}")
+    if b.name == "盈利底":
+        if b.status.startswith("确认"):
+            tail = "盈利改善，基本面开始接棒"
+        elif b.status.startswith("疑似"):
+            tail = "盈利跌得少了=边际改善，但还没转正"
+        else:
+            tail = "盈利仍差=反弹缺基本面支撑，容易反复"
+        return (f"盈利底｜{b.status}｜{b.evidence}（指数/PE反推，非官方）｜{b.scope}｜{tail}")
+    scope = f"｜口径：{b.scope}" if getattr(b, "scope", "") else ""
+    meaning = BOTTOM_MEANING.get(b.name, "")
+    return f"{b.name}｜{b.status}｜{b.evidence}{scope}｜{meaning}"
+
+
+def _decision_lines(pan) -> list[str]:
+    """顶部四行结论：该不该买、谁最接近、大资金、阶段。"""
+    top = [i.name for i in pan.indices if i.state.startswith("顶部")]
+    strong = [i.name for i in pan.indices if "强" in i.state]
+    weak = [i.name for i in pan.indices if "弱" in i.state]
+    below = [i.name for i in pan.indices if pd.isna(i.ma200) or i.close < i.ma200]
+    warn = [i.name for i in pan.indices if getattr(i, "top_adj", 0.0) >= 0.4]
+    if top:
+        stance = f"防守/减仓：{'、'.join(top)}已进顶部风险区，不是买的时候。"
+    elif pan.bottoms.market.status.startswith("确认"):
+        mixed = strong + weak
+        if below or mixed:
+            parts = []
+            if below:
+                parts.append(f"{'、'.join(below)}仍在200日线下")
+            if mixed:
+                rest = [n for n in mixed if n not in below]
+                if rest:
+                    parts.append(f"{'、'.join(rest)}仍在观察区")
+                elif below:
+                    parts.append("且均仍在观察区")
+            stance = ("市场底已确认，但并非全部修复："
+                      + "；".join(parts)
+                      + "；重点看顶部风险，连续5个交易日跌破200日线就回到防守。")
+        else:
+            stance = ("市场底已确认，趋势修复；重点转向顶部风险，"
+                      "连续5个交易日跌破200日线就回到防守。")
+    elif strong:
+        below_strong = [n for n in strong if n in below]
+        above_strong = [n for n in strong if n not in below]
+        if above_strong and not below_strong:
+            stance = (f"偏强：{'、'.join(above_strong)}已站上200日线；"
+                      "等连续5日站稳确认，仍不是追买信号。")
+        elif above_strong:
+            stance = (f"先观察，不急着买：{'、'.join(below_strong)}强观察但仍在200日线下；"
+                      f"{'、'.join(above_strong)}已站上200日线，等连续5日站稳确认。")
+        else:
+            stance = "先观察，不急着买：强观察=跌得深、变便宜，但趋势没修复，不是买点。"
+    elif weak:
+        stance = "不是买点：弱观察=见底条件还不齐，趋势没修复。"
+    elif warn:
+        stance = (f"趋势还没坏，但顶部风险开始累积：{'、'.join(warn)}的风险条件已亮2项以上；"
+                  "不加仓，连续5个交易日跌破200日线就防守。")
+    else:
+        stance = "没有明显的顶部或底部信号，按趋势规则持有或防守。"
+    out = [f"· 操作：{stance}"]
+    pos_groups: dict[tuple, list[str]] = {}
+    for i in pan.indices:
+        flags = getattr(i, "bottom_flags", {}) or {}
+        if "强" in i.state or "弱" in i.state:
+            label = "强观察" if "强" in i.state else "弱观察"
+            key = (label, sum(1 for v in flags.values() if v), len(flags))
+            pos_groups.setdefault(key, []).append(i.name)
+    if pos_groups:
+        pos = "；".join(f"{'、'.join(names)}{label}{hit}/{total}"
+                        for (label, hit, total), names in pos_groups.items())
+        out.append("· 位置：" + pos
+                   + ("；均在200日线下" if len(below) == len(pan.indices) else ""))
+    e = pan.etf
+    if pd.notna(e.total_d20):
+        d5 = f"近5日{_amt(e.total_d5)}亿" if pd.notna(e.total_d5) else "近5日—"
+        out.append(f"· 大资金：近20日{_amt(e.total_d20)}亿（分位{_q(e.total_d20_pct)}），{d5}。")
+    phase = pan.bottoms.phase
+    if "磨底" in phase:
+        phase = phase.replace("磨底", "磨底（底部反复震荡、未转强）")
+    out.append(f"· 阶段：{phase}")
+    return out
+
+
+def _huijin_compact_lines(h) -> list[str]:
+    if h is None:
+        return ["■ 国家队ETF持仓（估算）", "· 底仓数据未准备好（data/huijin_baseline.csv 缺失）"]
+    L = ["■ 国家队ETF持仓（估算，保守口径）"]
+    L.append(f"· 持仓{h.est_value:,.0f}亿（{h.est_shares_total / 1e8:,.1f}亿份×收盘价；"
+             f"占{h.n_funds}只规模{h.nt_share:.1%}）｜较前日{h.day_change:+,.0f}亿"
+             f"（份额{h.share_effect:+,.0f}，占前日{h.share_effect_pct:.2%}；"
+             f"价格{h.price_effect:+,.0f}）")
+    L.append(f"· {h.n_funds}只总规模{h.total_scale:,.0f}亿｜当日净申赎{h.flow_today:+,.0f}亿"
+             f"（沪{h.n_sh}只{h.flow_sh_today:+,.0f}／深{h.n_sz}只{h.flow_sz_today:+,.0f}）"
+             f"｜份额至{h.date.date()}")
+    rank_txt = f"净赎回第{h.rank_105}" if h.rank_105 else "净申购"
+    ratio_txt = f"（今日{h.ratio_today_avg:+.2f}倍）" if h.ratio_today_avg is not None else ""
+    L.append(f"· 近105日{rank_txt}；日均净额{h.avg_net_105:.0f}亿{ratio_txt}；"
+             f"日均绝对额{h.avg_abs_105:.0f}亿；单日净赎回超100亿{h.days_over_100}天")
+    L.append(f"· 7月以来{h.flow_since_july:+,.0f}亿"
+             f"（宽基{h.flow_since_july_broad:+,.0f}／成长{h.flow_since_july_growth:+,.0f}）"
+             f"｜近20日{h.flow_20d:+,.0f}亿")
+    L.append("· 7月分指数：" + "、".join(f"{n} {_amt(v)}" for n, v in h.flow_since_july_by_index) + "（亿）")
+    L.append("· 近5日加仓：" + "、".join(f"{n} {_amt(v)}" for n, v in h.by_index_5d) + "（亿）")
+    L.append("· 定性：保守（当前）｜中性（+汇金资管单一资管计划）｜激进（+国新/诚通，未纳入）")
+    tail = "；".join(n.rstrip("。") for n in h.notes[4:]) if len(h.notes) > 4 else "无"
+    tail = (tail.replace("未在前十名持有人中披露汇金底仓，底仓按 0 计，不计入国家队估算",
+                         "无披露底仓按0计（不计入估算）")
+            .replace("估算触及 0 下限（份额降幅超过底仓），已按 0 计，估算偏保守",
+                     "触及0下限按0计（偏保守）")
+            .replace(" 只", "只").rstrip("。"))
+    L.append(f"· 口径：保守=汇金投资+汇金资管；底仓锚{h.anchor_date}（汇金定期报告前十大持有人），"
+             f"{h.n_funds}只中{h.n_with_baseline}只有底仓；日频按ETF总份额×收盘价估算；{tail}")
+    L.append("· 假设：大额申赎假设主要来自汇金（也可能保险/私募等），非官方实时；"
+             "二级买卖不改变份额（看不到）；拆分/合并会机械改份额，异常跳变先查公告")
+    return L
+
+
+def _dim_compact_line(d) -> str:
+    def _item(it) -> str:
+        change = (it.change.replace("历史分位 ", "分位")
+                  .replace("数据截止 ", "截至")
+                  .replace("（可用）", "")
+                  .replace("覆盖 ", "")
+                  .replace("两融截止 ", "截至")
+                  .replace("（T-1）", "")
+                  .replace("60日标准化", "60日")
+                  .replace("（站上/跌破）", "")
+                  .replace("站上/跌破", "")
+                  .replace(" 个行业", "个行业")
+                  .replace("3个月变化 ", "3月")
+                  .replace("｜仅展示，不参与打分", "，仅展示不计分")
+                  .replace("，仅展示，不参与打分", "，仅展示不计分")
+                  .replace("｜", "，"))
+        label = (it.label.replace("M1−M2 剪刀差", "M1−M2")
+                 .replace("信用利差(AAA-国债)", "信用利差")
+                 .replace("站上200日线行业", "200日线上行业")
+                 .replace("两融余额20日", "两融20日")
+                 .replace("成交额 z-score", "成交额z")
+                 .replace("收盘 vs 200日线", "收盘vs200日线")
+                 .replace("距52周高点", "距52周高")
+                 .replace("20日新高−新低", "20日新高−新低占比"))
+        if label == "两融20日":
+            change = change.replace("分位", "余额分位", 1)
+        if change.startswith("分位") and "（20日" in change:
+            change = change.replace("（20日 ", "，20日").rstrip("）")
+        if label == "10Y国债":
+            m = re.search(r"(-?\d+)bp", change)
+            if m:
+                change = change.replace(
+                    f"{m.group(1)}bp", f"{m.group(1)}bp≈{int(m.group(1)) / 100:+.2f}pp")
+        change = change.replace("（）", "").replace(" +", "+").replace(" -", "-")
+        return f"{label} {it.value}（{change}）" if change else f"{label} {it.value}"
+    items = "；".join(_item(it) for it in d.items)
+    extra = {
+        "估值/风险溢价": "分位100%最贵、0%最便宜；ERP越高越划算。",
+        "流动性/信用": "M1−M2为负=钱躺在定期/理财；10Y低=估值支撑，但可能经济预期弱。",
+        "广度/趋势": "回升超10pp才算修复。",
+        "情绪/仓位": "QVIX分位越高越恐慌。",
+        "趋势/位置": "",
+    }.get(d.name, "")
+    if d.name == "广度/趋势" and d.tone != "bottom":
+        extra = ""
+    head = f"{d.name.split('/')[0]}｜{TONE.get(d.tone, d.tone)}"
+    if items:
+        head += f"｜{items}"
+    return f"{head}｜{d.summary}{extra}"
+
+
+def _watch_compact_lines(pan) -> list[str]:
+    below = [i.name for i in pan.indices if pd.isna(i.ma200) or i.close < i.ma200]
+    strong = [i.name for i in pan.indices if "强" in i.state]
+    e = pan.etf
+    if pan.bottoms.market.status.startswith("确认"):
+        out = ["1. 顶部风险：连续5个交易日跌破200日线就回到防守。"]
+    else:
+        names = f"{len(below)}个指数" if len(below) == len(pan.indices) else ("、".join(below) or "主要指数")
+        txt = (f"1. 市场底：{names}连续5日站上200日线；"
+               "顶部风险<0.4（0到1，越低越安全）才可加仓，分数高=涨得太急，先别追。")
+        if strong:
+            txt += f"{'、'.join(strong)}已在强观察区，也在等这一项。"
+        out = [txt]
+    if pd.notna(e.total_d5) and e.total_d5 > 0:
+        out.append("2. 托底：近5日净买入，看能否延续。")
+    else:
+        out.append("2. 托底：看宽基ETF近5日能否重新净买入。")
+    out.append("3. 盈利：沪深300整体盈利同比能否止跌回升（月度更新）。")
+    return out
+
+
+def _glossary_line() -> str:
+    return ("名词：200日线=约一年均价（中期牛熊线）；PE=股价÷每股盈利，越高越贵；"
+            "20日线=约一月均价；社融=企业融资，同比转正=扩张意愿回升；"
+            "分位90%=比过去90%的时间高；"
+            "净买入=买入−卖出；宽基ETF=跟踪大盘指数的基金；EPS=每股盈利，同比=与去年同期比。")
+
+
+def _alert_compact(a: str) -> str:
+    plain = _plain_alert(a)
+    m = re.match(r"今天的数据只更新到 (\d{4}-\d{2}-\d{2})，比最近该有的交易日 "
+                 r"(\d{4}-\d{2}-\d{2}) 还晚，可能还没更新完；自动任务会继续重试，"
+                 r"连续多日如此说明数据源延迟。", plain)
+    if m:
+        return (f"数据只到{m.group(1)}，比最近交易日{m.group(2)}晚；可能未更新完，"
+                "自动任务会重试，连续多日即数据源延迟。")
+    m = re.match(r"和上次检查相比，各项状态没有变化（上次检查是 (.+?)）。", plain)
+    if m:
+        return f"与上次（{m.group(1)}）相比，状态无变化。"
+    return plain
+
+
+def build_compact_message(pan) -> str:
+    """日报紧凑版：结论置顶，所有数字保留，删掉重复解释和固定套话。"""
+    L: list[str] = [f"【A股周期面板】{pan.date.date()} 收盘", ""]
+
+    L.append("■ 结论")
+    L.extend(_decision_lines(pan))
+    L.append("")
+
+    L.append("■ 今日变化")
+    if not pan.alerts:
+        L.append("· 无")
+    else:
+        for a in pan.alerts:
+            L.append(f"· {_alert_compact(a)}")
+    L.append("")
+
+    L.append("■ 指数")
+    for i in pan.indices:
+        L.append(_index_compact_line(i))
+    L.append("动作：防守=跌破200日线先不买；底部观察=连续5日站上200日线且顶部风险<0.4才可加仓；"
+             "持有=趋势向上且顶部风险不到3项。")
+    L.append("")
+
+    L.append("■ 顶部风险")
+    L.extend(_top_compact_lines(pan))
+    if any("信用" not in (getattr(i, "top_flags", {}) or {}) for i in pan.indices):
+        L.append("说明：社融数据太旧，“信用”这一项不参与，亮灯数按剩下的条件算。")
+    L.append("规则：亮2项谨慎、不加仓；亮3项且价格在200日线上方=顶部风险区，减仓/防守；"
+             "连续5个交易日跌破200日线=最硬防守线。")
+    L.append("")
+
+    L.append("■ 三个底（政策→市场→盈利，历史上按这个顺序出现）")
+    market_confirmed = pan.bottoms.market.status.startswith("确认")
+    for b in (pan.bottoms.policy, pan.bottoms.market, pan.bottoms.earnings):
+        if b.name == "政策底" and market_confirmed:
+            L.append("政策底｜不适用（市场已修复；政策底只在下跌/磨底阶段看）"
+                     "｜事件级：市场已修复，不再跟踪")
+        else:
+            L.append(_bottom_compact_line(b))
+    L.append("")
+
+    e = pan.etf
+    L.append(f"■ 大资金（宽基ETF份额代理，T+1，截至{e.date.date()}）")
+    L.append(f"当日{_flow(e.total_today)}；近5日{_flow(e.total_d5)}（历史分位{_q(e.total_d5_pct)}）；"
+             f"近20日{_flow(e.total_d20)}（历史分位{_q(e.total_d20_pct)}）。")
+    L.append(_etf_read(e))
+    top_in = "、".join(f"{n} {v:,.0f}亿" for _, n, v in e.top_in) or "无"
+    top_out = "、".join(f"{n} {abs(v):,.0f}亿" for _, n, v in e.top_out) or "无"
+    L.append(f"当日买入前列：{top_in}；卖出前列：{top_out}。")
+    L.append("口径：份额只在一级申购时增加；是所有大资金（国家队/保险/外资/量化等）的净结果，"
+             "分不清是谁；20日分位会滚动，同看5日方向。")
+    L.append("")
+
+    L.extend(_huijin_compact_lines(getattr(pan, "huijin", None)))
+    L.append("")
+
+    L.append("■ 五维（沪深300）")
+    for d in pan.dims:
+        L.append(_dim_compact_line(d))
+    L.append("")
+
+    L.append("■ 接下来盯什么")
+    L.extend(_watch_compact_lines(pan))
+    L.append("")
+
+    L.append(_glossary_line())
+    L.append("")
+    L.append(_data_dates_line(pan))
+    L.append("参考信息，不是交易指令。")
+    return "\n".join(L)
+
+
 def _data_dates_line(pan) -> str:
     hd = {h.name: h for h in pan.health}
 
@@ -456,7 +837,7 @@ def build_long_message(pan) -> str:
 
 
 def build_short_message(pan) -> str:
-    """每日短卡：只留决策项，30 秒看完；完整解释在周报和网页面板。"""
+    """短卡：只留决策项，30 秒看完；日报正文走紧凑版 build_compact_message。"""
     L: list[str] = [f"【A股周期面板】{pan.date.date()} 收盘", "",
                     f"一句话：{_plain_headline(pan)}", ""]
 
@@ -514,11 +895,11 @@ def build_short_message(pan) -> str:
 
 
 def build_message(pan) -> str:
-    """每日推送走完整版（2026-12-03 用户要求：以后每天推完整版）。
+    """每日推送走紧凑版（2026-12-13 用户要求：字数减、信息量不减）。
 
-    短卡 build_short_message 仍保留，供测试/临时查看。
+    build_long_message 保留给周报和人工排查；build_short_message 保留给临时查看。
     """
-    return build_long_message(pan)
+    return build_compact_message(pan)
 
 
 def send_text(text: str, creds: dict[str, str]) -> bool:
