@@ -3,7 +3,8 @@
 """把日频面板摘要推送到飞书群。
 
 设计原则：
-- 用纯文本，不用卡片（历史上卡片 ID 在 bridge 环境出过问题）。
+- 日报走飞书 interactive 卡片（与美股状态卡片同款：彩色标题 + markdown 正文）；
+  纯文本函数保留给 --dry-run 和排查用。
 - 指标名可以专业，但每个冒号后面都要让股票新手看懂“这意味着什么”。
 - 同一天同一份面板只推一次；失败不写标记，下次会重试。
 - 凭据优先读环境变量，其次读 ~/.market-radar/feishu.env（ACL 仅当前用户）。
@@ -810,6 +811,151 @@ def build_compact_message(pan) -> str:
     return "\n".join(L)
 
 
+CARD_SEP = "━━━━━━━━━━━━━━━"
+
+
+def _card_template(pan) -> str:
+    """卡片标题色：顶部风险红 / 底部观察橙 / 趋势正常绿 / 无数据灰。"""
+    states = [getattr(i, "state", "") or "" for i in pan.indices]
+    if not any(states):
+        return "grey"
+    if any(s.startswith("顶部") for s in states):
+        return "red"
+    if getattr(pan.bottoms.market, "status", "").startswith("确认"):
+        return "green"
+    if any(s.startswith("底部观察") for s in states):
+        return "orange"
+    return "green"
+
+
+def _md_bold_label(line: str) -> str:
+    """“操作：xxx” → “**操作**：xxx”，其余原样返回。"""
+    m = re.match(r"^([^：\s]+)：(.*)$", line)
+    return f"**{m.group(1)}**：{m.group(2)}" if m else line
+
+
+def _index_card_line(i) -> str:
+    """指数行：名称加粗，末段动作加粗，去掉全角竖线改用 · 分隔。"""
+    parts = _index_compact_line(i).split("｜")
+    name, sep, rest = parts[0].partition(" ")
+    head = f"**{name}** {rest}" if sep else f"**{name}**"
+    if len(parts) < 2:
+        return head
+    bits = [head]
+    body = " · ".join(parts[1:-1])
+    if body:
+        bits.append(body)
+    if parts[-1]:
+        bits.append(f"**{parts[-1]}**")
+    return " · ".join(bits)
+
+
+def _pipe_card_lines(line: str) -> list[str]:
+    """“头｜状态｜细项…｜结论” → 加粗标题行 + 子条目，内容一字不丢。"""
+    parts = line.split("｜")
+    head = f"**{parts[0]}**"
+    if len(parts) > 1 and parts[1]:
+        head += f" · {parts[1]}"
+    out = [head]
+    for p in parts[2:]:
+        if p:
+            out.append(f"- {p}")
+    return out
+
+
+def build_compact_markdown(pan) -> str:
+    """飞书卡片 markdown 版紧凑日报：内容与 build_compact_message 一致，只改版式。"""
+    L: list[str] = []
+
+    L.append("**🧭 结论**")
+    for line in _decision_lines(pan):
+        body = line.removeprefix("· ")
+        m = re.match(r"^([^：\s]+)：(.*)$", body)
+        L.append(f"- **{m.group(1)}**：{m.group(2)}" if m else f"- {body}")
+    L.append(CARD_SEP)
+
+    L.append("**🔄 今日变化**")
+    if not pan.alerts:
+        L.append("- 无")
+    else:
+        for a in pan.alerts:
+            L.append(f"- {_alert_compact(a)}")
+    L.append(CARD_SEP)
+
+    L.append("**📊 指数**")
+    for i in pan.indices:
+        L.append(_index_card_line(i))
+    L.append("📖 动作：防守=跌破200日线先不买；底部观察=连续5日站上200日线且顶部风险<0.4才可加仓；"
+             "持有=趋势向上且顶部风险不到3项。")
+    L.append(CARD_SEP)
+
+    L.append("**⚠️ 顶部风险**")
+    for line in _top_compact_lines(pan):
+        L.append("- " + _md_bold_label(line))
+    if any("信用" not in (getattr(i, "top_flags", {}) or {}) for i in pan.indices):
+        L.append("📖 说明：社融数据太旧，“信用”这一项不参与，亮灯数按剩下的条件算。")
+    L.append("📖 规则：亮2项谨慎、不加仓；亮3项且价格在200日线上方=顶部风险区，减仓/防守；"
+             "连续5个交易日跌破200日线=最硬防守线。")
+    L.append(CARD_SEP)
+
+    L.append("**🧱 三个底**（政策→市场→盈利，历史上按这个顺序出现）")
+    market_confirmed = pan.bottoms.market.status.startswith("确认")
+    for idx, b in enumerate((pan.bottoms.policy, pan.bottoms.market, pan.bottoms.earnings)):
+        if b.name == "政策底" and market_confirmed:
+            txt = ("政策底｜不适用（市场已修复；政策底只在下跌/磨底阶段看）"
+                   "｜事件级：市场已修复，不再跟踪")
+        else:
+            txt = _bottom_compact_line(b)
+        if idx:
+            L.append("")
+        L.extend(_pipe_card_lines(txt))
+    L.append(CARD_SEP)
+
+    e = pan.etf
+    L.append(f"**💰 大资金**（宽基ETF份额代理，T+1，截至{e.date.date()}）")
+    L.append(f"- 当日{_flow(e.total_today)}；近5日{_flow(e.total_d5)}（历史分位{_q(e.total_d5_pct)}）；"
+             f"近20日{_flow(e.total_d20)}（历史分位{_q(e.total_d20_pct)}）。")
+    L.append(f"- {_etf_read(e)}")
+    top_in = "、".join(f"{n} {v:,.0f}亿" for _, n, v in e.top_in) or "无"
+    top_out = "、".join(f"{n} {abs(v):,.0f}亿" for _, n, v in e.top_out) or "无"
+    L.append(f"- 当日买入前列：{top_in}；卖出前列：{top_out}。")
+    L.append("📖 口径：份额只在一级申购时增加；是所有大资金（国家队/保险/外资/量化等）的净结果，"
+             "分不清是谁；20日分位会滚动，同看5日方向。")
+    L.append(CARD_SEP)
+
+    hl = _huijin_compact_lines(getattr(pan, "huijin", None))
+    L.append("**🏛️ " + hl[0].removeprefix("■ ") + "**")
+    for line in hl[1:]:
+        L.append("- " + line.removeprefix("· ").replace("｜", " · "))
+    L.append(CARD_SEP)
+
+    L.append("**🩺 五维体检**（沪深300）")
+    for idx, d in enumerate(pan.dims):
+        if idx:
+            L.append("")
+        L.extend(_pipe_card_lines(_dim_compact_line(d)))
+    L.append(CARD_SEP)
+
+    L.append("**👀 接下来盯什么**")
+    L.extend(_watch_compact_lines(pan))
+    L.append(CARD_SEP)
+
+    L.append("**📖 名词**：" + _glossary_line().removeprefix("名词："))
+    L.append("")
+    L.append("**📅 数据日期**：" + _data_dates_line(pan).removeprefix("数据日期："))
+    L.append("参考信息，不是交易指令。")
+    return "\n".join(L)
+
+
+def build_card(pan) -> dict:
+    """飞书 interactive 卡片：彩色标题 + markdown 正文（紧凑版内容）。"""
+    return {
+        "title": f"A股周期面板 · {pd.Timestamp(pan.date).strftime('%m.%d')}",
+        "content": build_compact_markdown(pan),
+        "template": _card_template(pan),
+    }
+
+
 def _data_dates_line(pan) -> str:
     hd = {h.name: h for h in pan.health}
 
@@ -902,7 +1048,7 @@ def build_message(pan) -> str:
     return build_compact_message(pan)
 
 
-def send_text(text: str, creds: dict[str, str]) -> bool:
+def _get_token(creds: dict[str, str]) -> str | None:
     try:
         tok = requests.post(
             "https://open.feishu.cn/open-apis/auth/v3/tenant_access_token/internal",
@@ -910,19 +1056,19 @@ def send_text(text: str, creds: dict[str, str]) -> bool:
                   "app_secret": creds["FEISHU_APP_SECRET"]}, timeout=15).json()
     except Exception as exc:
         print(f"飞书 token 请求失败: {type(exc).__name__} {exc}")
-        return False
+        return None
     token = tok.get("tenant_access_token")
     if not token:
         print(f"飞书 token 失败: code={tok.get('code')} msg={tok.get('msg')}")
+        return None
+    return token
+
+
+def _post_message(payload: dict, creds: dict[str, str]) -> bool:
+    token = _get_token(creds)
+    if not token:
         return False
     headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
-    payload = {
-        "receive_id": creds["FEISHU_CHAT_ID"],
-        "msg_type": "text",
-        "content": json.dumps({"text": text}, ensure_ascii=False),
-        # 超时/重试时内容相同则 uuid 相同，飞书只会落一条，避免刷屏
-        "uuid": _uuid(text),
-    }
     for attempt in range(3):
         try:
             r = requests.post(
@@ -930,13 +1076,40 @@ def send_text(text: str, creds: dict[str, str]) -> bool:
                 json=payload, headers=headers, timeout=30)
             body = r.json()
             if r.status_code == 200 and body.get("code") == 0:
-                print(f"飞书推送成功（{len(text)} 字符）")
+                print(f"飞书推送成功（{len(payload.get('content', ''))} 字符）")
                 return True
             print(f"飞书推送失败: HTTP {r.status_code} code={body.get('code')} {str(body.get('msg'))[:100]}")
         except Exception as exc:
             print(f"飞书推送异常: {type(exc).__name__} {exc}")
         time.sleep(2 + attempt * 2)
     return False
+
+
+def send_text(text: str, creds: dict[str, str]) -> bool:
+    payload = {
+        "receive_id": creds["FEISHU_CHAT_ID"],
+        "msg_type": "text",
+        "content": json.dumps({"text": text}, ensure_ascii=False),
+        # 超时/重试时内容相同则 uuid 相同，飞书只会落一条，避免刷屏
+        "uuid": _uuid(text),
+    }
+    return _post_message(payload, creds)
+
+
+def send_card(card: dict, creds: dict[str, str]) -> bool:
+    """与美股状态卡片同结构：彩色标题 + 单个 markdown 正文。"""
+    body = {
+        "header": {"template": card.get("template", "blue"),
+                   "title": {"tag": "plain_text", "content": card["title"]}},
+        "elements": [{"tag": "markdown", "content": card["content"]}],
+    }
+    payload = {
+        "receive_id": creds["FEISHU_CHAT_ID"],
+        "msg_type": "interactive",
+        "content": json.dumps(body, ensure_ascii=False),
+        "uuid": _uuid(card["title"] + card["content"]),
+    }
+    return _post_message(payload, creds)
 
 
 def already_pushed(panel_date, run_date: date | None = None, fresh: bool = True) -> bool:
@@ -985,8 +1158,7 @@ def push_panel(pan, force: bool = False, dry_run: bool = False, fresh: bool = Tr
     if not force and already_pushed(pan.date, run_date=run_date, fresh=fresh):
         print(f"面板 {pan.date.date()} 已推送过，跳过（--force 可强制重发）")
         return "skipped"
-    text = build_message(pan)
-    if not send_text(text, load_credentials()):
+    if not send_card(build_card(pan), load_credentials()):
         return "failed"
     mark_pushed(pan.date, run_date=run_date, fresh=fresh)
     return "sent"

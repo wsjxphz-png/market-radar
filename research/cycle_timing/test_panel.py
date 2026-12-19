@@ -558,14 +558,15 @@ def test_push_failure_leaves_no_marker(tmp_path, monkeypatch):
         date = pd.Timestamp("2026-11-12")
 
     monkeypatch.setattr(push_feishu, "MARK", tmp_path / "last_push.json")
-    monkeypatch.setattr(push_feishu, "build_message", lambda pan: "test")
+    monkeypatch.setattr(push_feishu, "build_card",
+                        lambda pan: {"title": "t", "content": "c", "template": "grey"})
     monkeypatch.setattr(push_feishu, "load_credentials", lambda: {})
-    monkeypatch.setattr(push_feishu, "send_text", lambda text, creds: False)
+    monkeypatch.setattr(push_feishu, "send_card", lambda card, creds: False)
     assert push_feishu.push_panel(P) == "failed"
     assert not push_feishu.already_pushed(P.date)
 
     # 同一天重试成功后写标记；再次调用不再重复发送
-    monkeypatch.setattr(push_feishu, "send_text", lambda text, creds: True)
+    monkeypatch.setattr(push_feishu, "send_card", lambda card, creds: True)
     assert push_feishu.push_panel(P) == "sent"
     assert push_feishu.already_pushed(P.date)
     assert push_feishu.push_panel(P) == "skipped"
@@ -992,3 +993,74 @@ def test_compose_margin_units_and_filter():
     assert len(out) == 1
     assert out.iloc[0]["date"] == pd.Timestamp("2026-12-01")
     assert out.iloc[0]["balance"] == pytest.approx(2_100_000_000_000.0)
+
+
+def test_card_is_markdown_with_same_content_as_compact():
+    """卡片版式：彩色标题 + markdown；数字 token 与紧凑纯文本版一致（信息量不减）。"""
+    import re
+    import push_feishu
+    pan = p.build_panel()
+    card = push_feishu.build_card(pan)
+    assert card["title"] == f"A股周期面板 · {pan.date.strftime('%m.%d')}"
+    assert card["template"] in ("green", "orange", "red", "grey")
+    md = card["content"]
+    for key in ("**🧭 结论**", "**📊 指数**", "**⚠️ 顶部风险**", "**🧱 三个底**",
+                "**💰 大资金**", "**🏛️ 国家队ETF持仓", "**🩺 五维体检**",
+                "**👀 接下来盯什么**", "**📅 数据日期**"):
+        assert key in md
+    assert "nan" not in md.lower() and "None" not in md
+    assert "■ " not in md  # 旧纯文本方块标题不应再出现在卡片里
+    pat = re.compile(r"[-+]?\d[\d,]*(?:\.\d+)?%?")
+    toks = lambda t: {m.replace(",", "").lstrip("+").lstrip("-")
+                      for m in pat.findall(t)}
+    missing = toks(push_feishu.build_compact_message(pan)) - toks(md)
+    assert not missing, f"卡片缺少紧凑版中的数字: {sorted(missing)}"
+
+
+def test_card_template_reflects_state():
+    import push_feishu
+    pan = p.build_panel()
+    pan.bottoms.market.status = "观察（未确认）"
+    for i in pan.indices:
+        i.state = "顶部风险区"
+    assert push_feishu.build_card(pan)["template"] == "red"
+    for i in pan.indices:
+        i.state = "底部观察区（弱）"
+    assert push_feishu.build_card(pan)["template"] == "orange"
+    for i in pan.indices:
+        i.state = "趋势正常"
+    assert push_feishu.build_card(pan)["template"] == "green"
+
+
+def test_send_card_posts_interactive_card(monkeypatch):
+    import json as _json
+    import push_feishu
+
+    calls = []
+
+    class Resp:
+        status_code = 200
+
+        def __init__(self, body):
+            self._body = body
+
+        def json(self):
+            return self._body
+
+    def fake_post(url, json=None, headers=None, timeout=None):
+        calls.append((url, json))
+        if "tenant_access_token" in url:
+            return Resp({"tenant_access_token": "tok"})
+        return Resp({"code": 0, "msg": "ok"})
+
+    monkeypatch.setattr(push_feishu.requests, "post", fake_post)
+    creds = {"FEISHU_APP_ID": "a", "FEISHU_APP_SECRET": "b", "FEISHU_CHAT_ID": "c"}
+    ok = push_feishu.send_card(
+        {"title": "A股周期面板 · 12.18", "content": "**x**", "template": "green"}, creds)
+    assert ok
+    msg = calls[-1][1]
+    assert msg["msg_type"] == "interactive"
+    body = _json.loads(msg["content"])
+    assert body["header"]["template"] == "green"
+    assert body["header"]["title"]["content"] == "A股周期面板 · 12.18"
+    assert body["elements"][0] == {"tag": "markdown", "content": "**x**"}
