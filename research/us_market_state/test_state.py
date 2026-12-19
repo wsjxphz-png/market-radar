@@ -508,3 +508,70 @@ def test_render_brief_contains_actions_and_levels():
     for must in ("这意味着", "今天怎么做", "关键价位", "什么会改变", "规则输出"):
         assert must in text
     assert "AAPL" in text and "NVDA" in text
+
+
+def test_fred_api_parses_observations(monkeypatch):
+    monkeypatch.setenv("FRED_API_KEY", "k123")
+    seen = {}
+
+    class Resp:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {"observations": [
+                {"date": "2026-12-17", "value": "23.77"},
+                {"date": "2026-12-18", "value": "17.39"},
+            ]}
+
+    def fake_get(url, params=None, timeout=None):
+        seen["url"], seen["params"] = url, params
+        return Resp()
+
+    monkeypatch.setattr(data.requests, "get", fake_get)
+    text = data._fred_via_api("VIXCLS")
+    assert seen["url"] == "https://api.stlouisfed.org/fred/series/observations"
+    assert seen["params"]["series_id"] == "VIXCLS"
+    assert seen["params"]["api_key"] == "k123"
+    assert text.splitlines()[0] == "observation_date,VIXCLS"
+    assert "2026-12-17,23.77" in text
+
+
+def test_fred_api_masks_key_in_error(monkeypatch):
+    monkeypatch.setenv("FRED_API_KEY", "secretkey")
+    monkeypatch.setattr(
+        data.requests, "get",
+        lambda *a, **k: (_ for _ in ()).throw(
+            data.requests.ConnectionError("url ...api_key=secretkey failed")),
+    )
+    try:
+        data._fred_via_api("VIXCLS")
+    except RuntimeError as exc:
+        assert "secretkey" not in str(exc)
+        assert "***" in str(exc)
+    else:
+        raise AssertionError("expected RuntimeError")
+
+
+def test_fred_transform_parses_api_csv(monkeypatch, tmp_path):
+    """走通 fetch_fred：API JSON → DataFrame → 缓存文件。"""
+    monkeypatch.setenv("FRED_API_KEY", "k123")
+    monkeypatch.setattr(data, "CACHE", tmp_path)
+    monkeypatch.setattr(data, "_cache_path", lambda name: tmp_path / f"{name}.csv")
+
+    class Resp:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {"observations": [
+                {"date": "2026-12-16", "value": "23.77"},
+                {"date": "2026-12-17", "value": "."},
+                {"date": "2026-12-18", "value": "17.39"},
+            ]}
+
+    monkeypatch.setattr(data.requests, "get", lambda *a, **k: Resp())
+    s = data.fetch_fred("VIXCLS", force=True)
+    assert list(s.index.strftime("%Y-%m-%d")) == ["2026-12-16", "2026-12-18"]
+    assert float(s.iloc[-1]) == 17.39
+    assert (tmp_path / "fred_VIXCLS.csv").exists()

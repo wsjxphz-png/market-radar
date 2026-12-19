@@ -48,6 +48,7 @@ jobs:
       AI_BASE_URL: https://apihub.agnes-ai.com/v1
       AI_MODEL: agnes-2.5-flash
       TAVILY_API_KEY: ${{ secrets.TAVILY_API_KEY }}
+      FRED_API_KEY: ${{ secrets.FRED_API_KEY }}
       # 仓库变量 US_STATE_LIVE=true 时定时任务走正式推送；否则 shadow 干跑
       US_STATE_LIVE: ${{ vars.US_STATE_LIVE }}
     defaults:

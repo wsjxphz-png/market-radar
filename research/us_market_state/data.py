@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import io
+import os
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, timedelta
@@ -266,6 +267,36 @@ def fetch_us(symbol: str, force: bool = False) -> pd.Series:
     raise RuntimeError(f"{symbol} 数据抓取失败，且没有缓存") from last_exc
 
 
+def _fred_via_api(series_id: str) -> str:
+    """FRED 官方 API（需要 FRED_API_KEY），返回与 fredgraph.csv 同形的 CSV 文本。
+
+    匿名 CSV 端点 fredgraph.csv 会被 Akamai 拦成 403 Access Denied（2026-12-19 起），
+    所以官方 API 是主路径；报错信息里把 api_key 打码，避免泄露到 Actions 日志。
+    """
+    key = os.environ.get("FRED_API_KEY", "").strip()
+    if not key:
+        raise RuntimeError("FRED_API_KEY 未设置")
+    try:
+        resp = requests.get(
+            "https://api.stlouisfed.org/fred/series/observations",
+            params={"series_id": series_id, "api_key": key,
+                    "file_type": "json", "limit": 100000},
+            timeout=30,
+        )
+        resp.raise_for_status()
+        body = resp.json()
+    except Exception as exc:
+        raise RuntimeError(f"FRED API 请求失败: {str(exc).replace(key, '***')}") from None
+    if body.get("error_message"):
+        raise RuntimeError(f"FRED API 错误: {body['error_message']}")
+    obs = body.get("observations") or []
+    if not obs:
+        raise ValueError("FRED API 返回空 observations")
+    lines = ["observation_date," + series_id]
+    lines += [f"{o['date']},{o['value']}" for o in obs]
+    return "\n".join(lines)
+
+
 def _fred_via_requests(series_id: str) -> str:
     url = f"https://fred.stlouisfed.org/graph/fredgraph.csv?id={series_id}"
     resp = requests.get(url, timeout=30)
@@ -291,7 +322,7 @@ def fetch_fred(series_id: str, force: bool = False) -> pd.Series:
 
     text = None
     errors = []
-    for fetcher in (_fred_via_requests, _fred_via_curl):
+    for fetcher in (_fred_via_api, _fred_via_requests, _fred_via_curl):
         try:
             candidate = fetcher(series_id)
             if "observation_date" not in candidate[:200]:
