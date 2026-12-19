@@ -184,7 +184,9 @@ def _call_agnes(source_text: str) -> dict | None:
             "model": model,
             "messages": messages,
             "temperature": 0.1,
-            "max_tokens": 3000,
+            # agnes-2.5-flash 会把 reasoning 算进 completion；3000 会被 reasoning 吃满，
+            # 导致 JSON 截断/finish=length 空内容（2026-12-19 周报实际发生），留足预算。
+            "max_tokens": 8000,
         }
         if attempt == 0:
             body["response_format"] = {"type": "json_object"}
