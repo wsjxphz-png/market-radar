@@ -81,7 +81,17 @@ def _dedupe_uuid(text: str) -> str:
     return "cycle-notify-" + hashlib.sha1(head.encode("utf-8")).hexdigest()[:20]
 
 
-def _send_text(text: str, creds: dict[str, str]) -> bool:
+def _build_card(text: str) -> dict:
+    """告警卡片：已发出但有步骤失败用橙，未发出用红。"""
+    sent = "已发出" in text.split("\n", 1)[0]
+    return {
+        "header": {"template": "orange" if sent else "red",
+                   "title": {"tag": "plain_text", "content": "⚠️ A股周期面板 · 运行告警"}},
+        "elements": [{"tag": "markdown", "content": text}],
+    }
+
+
+def _send_alert(text: str, creds: dict[str, str]) -> bool:
     app_id, secret = creds.get("FEISHU_APP_ID"), creds.get("FEISHU_APP_SECRET")
     chat = creds.get("FEISHU_CHAT_ID")
     if not (app_id and secret and chat):
@@ -98,10 +108,11 @@ def _send_text(text: str, creds: dict[str, str]) -> bool:
     if not token:
         print("失败通知未送达：token", tok.get("code"), tok.get("msg"))
         return False
+    card = _build_card(text)
     payload = {
         "receive_id": chat,
-        "msg_type": "text",
-        "content": json.dumps({"text": text}, ensure_ascii=False),
+        "msg_type": "interactive",
+        "content": json.dumps(card, ensure_ascii=False),
         "uuid": _dedupe_uuid(text),
     }
     try:
@@ -117,7 +128,7 @@ def _send_text(text: str, creds: dict[str, str]) -> bool:
     hook = creds.get("FEISHU_WEBHOOK_URL")
     if hook:
         try:
-            _post_json(hook, {"msg_type": "text", "content": {"text": text}})
+            _post_json(hook, {"msg_type": "interactive", "card": card})
         except Exception as exc:
             print("外部群失败通知失败:", type(exc).__name__, exc)
     return ok
@@ -138,7 +149,7 @@ def main() -> int:
            f"/actions/runs/{os.environ.get('GITHUB_RUN_ID', '')}")
     msg = build_message(mark, expected, url)
     print(msg)
-    return 0 if _send_text(msg, _load_creds()) else 1
+    return 0 if _send_alert(msg, _load_creds()) else 1
 
 
 if __name__ == "__main__":

@@ -1064,3 +1064,35 @@ def test_send_card_posts_interactive_card(monkeypatch):
     assert body["header"]["template"] == "green"
     assert body["header"]["title"]["content"] == "A股周期面板 · 12.18"
     assert body["elements"][0] == {"tag": "markdown", "content": "**x**"}
+
+
+def test_failure_alert_sends_interactive_card(monkeypatch):
+    import json as _json
+    import notify_failure
+    calls = []
+
+    def fake_post(url, payload, headers=None):
+        calls.append((url, payload))
+        if "tenant_access_token" in url:
+            return {"tenant_access_token": "tok"}
+        return {"code": 0, "msg": "ok"}
+
+    monkeypatch.setattr(notify_failure, "_post_json", fake_post)
+    creds = {"FEISHU_APP_ID": "a", "FEISHU_APP_SECRET": "b",
+             "FEISHU_CHAT_ID": "c", "FEISHU_WEBHOOK_URL": "https://hook"}
+    msg = "⚠️ A股周期面板未发出新面板：最近一次成功推送是 2026-12-18 的面板。\nURL"
+    assert notify_failure._send_alert(msg, creds)
+    bot = [p for u, p in calls if "im/v1/messages" in u][0]
+    assert bot["msg_type"] == "interactive"
+    body = _json.loads(bot["content"])
+    assert body["header"]["template"] == "red"
+    assert "A股周期面板" in body["header"]["title"]["content"]
+    assert body["elements"][0]["content"] == msg
+    hook = [p for u, p in calls if u == "https://hook"][0]
+    assert hook["msg_type"] == "interactive" and hook["card"] == body
+
+    calls.clear()
+    sent_msg = "⚠️ A股周期面板已发出（面板日期 2026-12-18），但收尾步骤失败，面板不用补看。\nURL"
+    assert notify_failure._send_alert(sent_msg, creds)
+    body2 = _json.loads([p for u, p in calls if "im/v1/messages" in u][0]["content"])
+    assert body2["header"]["template"] == "orange"

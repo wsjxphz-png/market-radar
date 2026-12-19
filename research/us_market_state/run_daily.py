@@ -115,8 +115,11 @@ def main() -> int:
             log(f"凭据读取失败: {type(exc).__name__} {exc}")
             _record_status(mode, pushed=False, reason="飞书凭据缺失")
             return 1
-        text = f"【干跑】{notice}" if args.shadow else notice
-        if push.send_text(text, creds):
+        title = f"美股休市 · {session_date.month}.{session_date.day:02d}"
+        if args.shadow:
+            title = "【干跑】" + title
+            notice = "【干跑】" + notice
+        if push.send_card(title, notice, "grey", creds):
             if not args.shadow:
                 push.mark_pushed(notice_key, kind="notice")
             _record_status(mode, pushed=True,

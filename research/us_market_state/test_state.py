@@ -320,7 +320,7 @@ def test_run_daily_skips_generation_when_already_pushed(tmp_path, monkeypatch):
 
 
 def test_run_daily_sends_holiday_notice(tmp_path, monkeypatch):
-    """休市日不发整卡，只发一句“美股休市（节日）”。"""
+    """休市日发灰色卡片，只装一句“美股休市（节日）”，不发整张日报卡。"""
     import run_daily
     monkeypatch.setattr(run_daily, "STATUS_FILE", tmp_path / "status.json")
     monkeypatch.setattr(run_daily.data, "_last_session_date", lambda: date(2026, 11, 26))
@@ -328,14 +328,17 @@ def test_run_daily_sends_holiday_notice(tmp_path, monkeypatch):
     monkeypatch.setattr(run_daily.push, "already_pushed", lambda key, kind: False)
     monkeypatch.setattr(run_daily.push, "load_credentials", lambda: {})
     sent, marked = {}, {}
-    monkeypatch.setattr(run_daily.push, "send_text",
-                        lambda text, creds: sent.setdefault("text", text) == text)
+    monkeypatch.setattr(run_daily.push, "send_card",
+                        lambda title, content, template, creds:
+                        sent.update(title=title, content=content, template=template) is None)
     monkeypatch.setattr(run_daily.push, "mark_pushed",
                         lambda key, kind: marked.update({"key": key, "kind": kind}))
     monkeypatch.setattr(sys, "argv", ["run_daily.py"])
     assert run_daily.main() == 0
-    assert "今天美股不开盘" in sent["text"] and "11月26日" in sent["text"]
-    assert "感恩节" in sent["text"] and "没有新行情" in sent["text"]
+    assert sent["title"] == "美股休市 · 11.26"
+    assert sent["template"] == "grey"
+    assert "今天美股不开盘" in sent["content"] and "11月26日" in sent["content"]
+    assert "感恩节" in sent["content"] and "没有新行情" in sent["content"]
     assert marked == {"key": "closed-2026-11-26", "kind": "notice"}
     d = json.loads((tmp_path / "status.json").read_text(encoding="utf-8"))
     assert d["pushed"] is True and "休市" in d["reason"]
@@ -348,12 +351,44 @@ def test_run_daily_holiday_notice_dedup(tmp_path, monkeypatch):
     monkeypatch.setattr(run_daily.data, "_last_session_date", lambda: date(2026, 11, 26))
     monkeypatch.setattr(run_daily.data, "_us_holiday_name", lambda d: "感恩节")
     monkeypatch.setattr(run_daily.push, "already_pushed", lambda key, kind: True)
-    monkeypatch.setattr(run_daily.push, "send_text",
-                        lambda text, creds: (_ for _ in ()).throw(AssertionError("不该重发")))
+    monkeypatch.setattr(run_daily.push, "send_card",
+                        lambda *a, **k: (_ for _ in ()).throw(AssertionError("不该重发")))
     monkeypatch.setattr(sys, "argv", ["run_daily.py"])
     assert run_daily.main() == 0
     d = json.loads((tmp_path / "status.json").read_text(encoding="utf-8"))
     assert d["pushed"] is True and "跳过重复" in d["reason"]
+
+
+def test_failure_alert_sends_interactive_card(monkeypatch):
+    """失败告警也用卡片：未发出=红色，已发出但某步失败=橙色。"""
+    import notify_failure
+    calls = []
+
+    def fake_post(url, payload, headers=None):
+        calls.append((url, payload))
+        if "tenant_access_token" in url:
+            return {"tenant_access_token": "tok"}
+        return {"code": 0, "msg": "ok"}
+
+    monkeypatch.setattr(notify_failure, "_post_json", fake_post)
+    creds = {"FEISHU_APP_ID": "a", "FEISHU_APP_SECRET": "b",
+             "FEISHU_CHAT_ID": "c", "FEISHU_WEBHOOK_URL": "https://hook"}
+    msg = "⚠️ 美股状态周报今天没有生成，也没有发出：「数据源冒烟测试」失败。\nURL"
+    assert notify_failure._send_alert(msg, creds, "weekly")
+    bot = [p for u, p in calls if "im/v1/messages" in u][0]
+    assert bot["msg_type"] == "interactive"
+    body = json.loads(bot["content"])
+    assert body["header"]["template"] == "red"
+    assert "周报" in body["header"]["title"]["content"]
+    assert body["elements"][0]["content"] == msg
+    hook = [p for u, p in calls if u == "https://hook"][0]
+    assert hook["msg_type"] == "interactive" and hook["card"] == body
+
+    calls.clear()
+    sent_msg = "⚠️ 美股状态日报已发出（数据日 2026-12-17），但「保存状态」失败。\nURL"
+    assert notify_failure._send_alert(sent_msg, creds, "daily")
+    body2 = json.loads([p for u, p in calls if "im/v1/messages" in u][0]["content"])
+    assert body2["header"]["template"] == "orange"
 
 
 def test_holiday_check_writes_github_output(tmp_path, monkeypatch):
