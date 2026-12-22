@@ -4,12 +4,12 @@
     "label": "下跌中"
   },
   "qqq": {
-    "stage": 1,
-    "label": "下跌中"
+    "stage": 4,
+    "label": "修复中"
   },
   "soxq": {
-    "stage": 2,
-    "label": "深度下跌"
+    "stage": 4,
+    "label": "修复中"
   },
   "kweb": {
     "stage": 3,
