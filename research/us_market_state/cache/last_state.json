@@ -1,11 +1,11 @@
 {
   "spy": {
-    "stage": 1,
-    "label": "下跌中"
+    "stage": 3,
+    "label": "止跌观察"
   },
   "qqq": {
-    "stage": 1,
-    "label": "下跌中"
+    "stage": 3,
+    "label": "止跌观察"
   },
   "soxq": {
     "stage": 3,
