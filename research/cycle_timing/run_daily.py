@@ -214,8 +214,14 @@ def main() -> int:
     if not args.skip_refresh:
         try:
             import panel
-            panel.refresh()
-            log("数据刷新完成")
+            failed = panel.refresh()
+            if failed:
+                alerts.append(
+                    f"部分数据源刷新失败（{'、'.join(failed)}），这几项沿用旧缓存；"
+                    "请看下方“数据日期”。")
+                log(f"数据刷新部分失败（沿用旧缓存）: {', '.join(failed)}")
+            else:
+                log("数据刷新完成")
         except Exception as exc:
             refresh_ok = False
             alerts.append(

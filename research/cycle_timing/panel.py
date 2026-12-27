@@ -17,14 +17,16 @@ BASE = Path(__file__).parent
 OUT = BASE / "results"
 
 
-def refresh() -> None:
+def refresh() -> list[str]:
+    """刷新数据/信号；返回刷新失败、沿用旧缓存的数据源步骤名列表。"""
     import build_signals
     import download_data
     import fetch_etf_shares
 
-    download_data.update()
+    failed = download_data.update() or []
     fetch_etf_shares.update()
     build_signals.main()
+    return failed
 
 
 def run(refresh_first: bool = False, no_state: bool = False,

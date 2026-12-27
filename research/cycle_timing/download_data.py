@@ -3,6 +3,7 @@
 """下载并缓存周期择时回测所需数据。仅研究目录，不碰生产代码。"""
 import re
 import time
+import traceback
 from pathlib import Path
 from urllib.parse import urljoin
 
@@ -532,16 +533,39 @@ def update_indexes():
         _replace(path, out, ["date", "open", "close", "high", "low", "volume", "amount"])
 
 
+PE_SYMBOLS = [("沪深300", "hs300"), ("中证500", "zz500"),
+              ("中证1000", "zz1000"), ("创业板50", "cyb50")]
+
+
+def _retry(fn, attempts=3, delay=2.0):
+    """数据源偶发反爬/网络抖动：重试几次再放弃。"""
+    for i in range(attempts):
+        try:
+            return fn()
+        except Exception:
+            if i == attempts - 1:
+                raise
+            time.sleep(delay * (i + 1))
+
+
 def update_pe():
-    for symbol, name in [("沪深300", "hs300"), ("中证500", "zz500"),
-                         ("中证1000", "zz1000"), ("创业板50", "cyb50")]:
-        raw = ak.stock_index_pe_lg(symbol=symbol)
-        out = pd.DataFrame({
-            "date": pd.to_datetime(raw["日期"]),
-            "pe_ttm": pd.to_numeric(raw["滚动市盈率"], errors="coerce"),
-            "pe_median": pd.to_numeric(raw["滚动市盈率中位数"], errors="coerce"),
-        }).dropna(subset=["pe_ttm"]).sort_values("date").reset_index(drop=True)
-        _replace(CACHE / f"pe_{name}.csv", out)
+    """乐咕乐股偶发返回无 csrf 的页面（2026-12-25 GitHub runner 上真实发生过）：
+    单只失败不拖累其余指数，全部试完仍失败才把异常抛给 update() 统一降级。"""
+    failed = []
+    for symbol, name in PE_SYMBOLS:
+        try:
+            raw = _retry(lambda: ak.stock_index_pe_lg(symbol=symbol))
+            out = pd.DataFrame({
+                "date": pd.to_datetime(raw["日期"]),
+                "pe_ttm": pd.to_numeric(raw["滚动市盈率"], errors="coerce"),
+                "pe_median": pd.to_numeric(raw["滚动市盈率中位数"], errors="coerce"),
+            }).dropna(subset=["pe_ttm"]).sort_values("date").reset_index(drop=True)
+            _replace(CACHE / f"pe_{name}.csv", out)
+        except Exception as exc:
+            failed.append(symbol)
+            print(f"  PE {symbol} 失败: {type(exc).__name__}: {exc}")
+    if failed:
+        raise RuntimeError("PE 更新失败: " + "、".join(failed))
 
 
 def update_bond():
@@ -770,24 +794,34 @@ def update_sectors(days: int = 10):
 
 
 def update():
-    print("update indexes")
-    update_indexes()
-    print("update PE")
-    update_pe()
-    print("update bond")
-    update_bond()
-    print("update money")
-    update_money()
-    print("update social")
-    update_social()
-    print("update credit spread")
-    update_credit_spread()
-    print("update margin")
-    update_margin()
-    print("update QVIX")
-    update_qvix()
-    print("update sectors")
-    update_sectors()
+    """逐个数据源刷新，单个失败只记下来沿用旧缓存，不拖垮其余数据源。
+
+    返回失败的步骤名列表。指数没更新到最近交易日时，run_daily 的日期判断仍会
+    拒绝推送旧面板；其余项滞后由面板“数据日期”健康检查逐项标注。
+    """
+    steps = [
+        ("indexes", update_indexes),
+        ("PE", update_pe),
+        ("bond", update_bond),
+        ("money", update_money),
+        ("social", update_social),
+        ("credit_spread", update_credit_spread),
+        ("margin", update_margin),
+        ("QVIX", update_qvix),
+        ("sectors", update_sectors),
+    ]
+    failed = []
+    for name, fn in steps:
+        print(f"update {name}")
+        try:
+            fn()
+        except Exception as exc:
+            failed.append(name)
+            print(f"  update {name} 失败（沿用旧缓存）: {type(exc).__name__}: {exc}")
+            traceback.print_exc()
+    if failed:
+        print(f"部分数据源刷新失败: {', '.join(failed)}")
+    return failed
 
 
 def main():

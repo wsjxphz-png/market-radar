@@ -1096,3 +1096,98 @@ def test_failure_alert_sends_interactive_card(monkeypatch):
     assert notify_failure._send_alert(sent_msg, creds)
     body2 = _json.loads([p for u, p in calls if "im/v1/messages" in u][0]["content"])
     assert body2["header"]["template"] == "orange"
+
+
+def test_update_step_failure_keeps_other_steps(monkeypatch):
+    """2026-12-25 事故回归：PE 源抓不到 csrf 时，其余数据源不能跟着断。"""
+    import download_data as dd
+
+    called = []
+
+    def ok():
+        called.append("ok")
+
+    for name in ("update_indexes", "update_bond", "update_money", "update_social",
+                 "update_credit_spread", "update_margin", "update_qvix", "update_sectors"):
+        monkeypatch.setattr(dd, name, ok)
+
+    def boom():
+        called.append("pe")
+        raise AttributeError("'NoneType' object has no attribute 'attrs'")
+
+    monkeypatch.setattr(dd, "update_pe", boom)
+    failed = dd.update()
+    assert failed == ["PE"]
+    assert called == ["ok", "pe"] + ["ok"] * 7
+
+
+def test_update_pe_symbol_failure_is_isolated_and_retried(monkeypatch, tmp_path):
+    import download_data as dd
+
+    monkeypatch.setattr(dd, "CACHE", tmp_path)
+    monkeypatch.setattr(dd.time, "sleep", lambda *_: None)
+    calls = []
+
+    def fake_pe(symbol):
+        calls.append(symbol)
+        if symbol == "中证500":
+            raise AttributeError("'NoneType' object has no attribute 'attrs'")
+        return pd.DataFrame({
+            "日期": ["2026-12-25"], "滚动市盈率": [12.66],
+            "滚动市盈率中位数": [18.0]})
+
+    monkeypatch.setattr(dd.ak, "stock_index_pe_lg", fake_pe)
+    with pytest.raises(RuntimeError, match="中证500"):
+        dd.update_pe()
+    # 只对失败的指数重试；其余指数照常落盘
+    assert calls.count("中证500") == 3
+    assert (tmp_path / "pe_hs300.csv").exists()
+    assert (tmp_path / "pe_cyb50.csv").exists()
+    assert not (tmp_path / "pe_zz500.csv").exists()
+
+
+def test_partial_refresh_failure_still_pushes_with_alert(monkeypatch):
+    """部分数据源失败不再让整张面板停推：推送时带一条数据告警。"""
+    import run_daily
+    import panel_data
+    import push_feishu
+    from datetime import date, datetime as real_datetime
+
+    class FakeDT:
+        @staticmethod
+        def now():
+            return real_datetime(2026, 11, 17, 2, 0)
+
+    seen = {}
+
+    class FakePanel:
+        @staticmethod
+        def refresh():
+            return ["PE"]
+
+        @staticmethod
+        def run(**kwargs):
+            seen.update(kwargs)
+
+            class P:
+                date = pd.Timestamp("2026-11-16")
+                headline = "test"
+                alerts = []
+            return P()
+
+    pushed = []
+    monkeypatch.setattr(run_daily, "datetime", FakeDT)
+    monkeypatch.setattr(run_daily, "refresh_calendar", lambda: True)
+    monkeypatch.setattr(run_daily, "trading_days",
+                        lambda: {real_datetime(2026, 11, 13).date(),
+                                 real_datetime(2026, 11, 16).date()})
+    monkeypatch.setattr(run_daily, "log", lambda msg: None)
+    monkeypatch.setitem(sys.modules, "panel", FakePanel)
+    monkeypatch.setattr(panel_data, "save_state", lambda pan: None)
+    monkeypatch.setattr(push_feishu, "already_pushed", lambda *a, **kw: False)
+    monkeypatch.setattr(push_feishu, "push_panel",
+                        lambda pan, **kw: pushed.append(pan.date.date()) or "sent")
+    monkeypatch.setattr(sys, "argv", ["run_daily.py"])
+    assert run_daily.main() == 0
+    assert pushed == [date(2026, 11, 16)]
+    assert any("PE" in a for a in seen["extra_alerts"])
