@@ -93,6 +93,11 @@ jobs:
       - name: 安装依赖
         run: pip install -r requirements.txt
 
+      - name: 运行面板测试（生成前的闸门）
+        run: |
+          pip install -q pytest
+          python -m pytest test_panel.py -q
+
       - name: 刷新数据、生成面板并推送
         run: |
           if [ "${{ inputs.dry_run }}" = "true" ]; then
