@@ -328,6 +328,22 @@ def test_saturday_late_delivery_pushes_friday_panel(monkeypatch):
     assert sent == [date(2026, 12, 11)]
 
 
+def test_watchdog_expected_day_and_dispatch():
+    import watchdog
+    from datetime import date, datetime
+
+    days = {date(2026, 12, 24), date(2026, 12, 25), date(2026, 12, 28)}
+    # 周六/周一看的都是周五；周二看周一
+    assert watchdog.expected_panel_day(datetime(2026, 12, 26, 10, 0), days) == date(2026, 12, 25)
+    assert watchdog.expected_panel_day(datetime(2026, 12, 28, 10, 0), days) == date(2026, 12, 25)
+    assert watchdog.expected_panel_day(datetime(2026, 12, 29, 10, 0), days) == date(2026, 12, 28)
+    assert watchdog.expected_panel_day(datetime(2026, 12, 24, 10, 0), days) is None
+    assert watchdog.needs_dispatch(date(2026, 12, 25), date(2026, 12, 25)) is False
+    assert watchdog.needs_dispatch(date(2026, 12, 25), date(2026, 12, 24)) is True
+    assert watchdog.needs_dispatch(date(2026, 12, 25), None) is True
+    assert watchdog.needs_dispatch(None, date(2026, 12, 24)) is False
+
+
 def test_overnight_delayed_run_pushes_last_completed_day(monkeypatch):
     """GitHub 定时任务实测常晚 5~10 小时：周二 02:00 才跑到，也应推周一的面板。"""
     import run_daily

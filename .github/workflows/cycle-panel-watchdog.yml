@@ -1,0 +1,65 @@
+name: A股周期面板看门狗
+
+# 参照 ai-radar 的看门狗：GitHub 定时任务偶尔整个班次不落地（没有 run 就没有失败告警）。
+# 每天北京时间 10:00 独立检查一次：
+#   - 主 workflow 被禁用（手动 / 60 天无活动）→ 自动重新启用
+#   - 「昨天及以前的最近交易日」面板还没推送 → 静默 gh workflow run 补班
+#   - 有进行中/排队的 run 就等它出结果，不重复派发
+# GH_TOKEN 用仓库自带的 github.token（permissions: actions: write 即可 dispatch，不需要 PAT）。
+on:
+  schedule:
+    - cron: '0 2 * * *'   # 北京时间 10:00
+  workflow_dispatch:
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  watchdog:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      TZ: Asia/Shanghai
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: 主 workflow 被禁用则重新启用
+        run: |
+          STATE=$(gh api "repos/${{ github.repository }}/actions/workflows/cycle-panel.yml" --jq '.state')
+          echo "cycle-panel state: $STATE"
+          if [ "$STATE" = "disabled_manually" ] || [ "$STATE" = "disabled_inactivity" ]; then
+            gh workflow enable cycle-panel.yml --repo "${{ github.repository }}"
+            echo "已重新启用 cycle-panel"
+          fi
+
+      - name: 安装依赖
+        working-directory: research/cycle_timing
+        run: pip install -q -r requirements.txt
+
+      - name: 检查最近交易日面板是否已推送
+        id: check
+        working-directory: research/cycle_timing
+        run: |
+          set +e
+          python watchdog.py
+          rc=$?
+          set -e
+          if [ "$rc" = "1" ]; then echo "need=true" >> "$GITHUB_OUTPUT"; else echo "need=false" >> "$GITHUB_OUTPUT"; fi
+
+      - name: 缺面板则静默补班
+        if: steps.check.outputs.need == 'true'
+        run: |
+          PENDING=$(gh run list --workflow cycle-panel.yml --repo "${{ github.repository }}" --limit 10 --json status --jq '[.[] | select(.status=="in_progress" or .status=="queued" or .status=="waiting")] | length')
+          echo "进行中/排队 run: ${PENDING:-0}"
+          if [ "${PENDING:-0}" != "0" ]; then
+            echo "已有 run 在跑/排队，等它出结果，不重复派发"
+            exit 0
+          fi
+          gh workflow run cycle-panel.yml --repo "${{ github.repository }}" --ref main
+          echo "已触发 cycle-panel 补班"
