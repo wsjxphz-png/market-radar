@@ -4,7 +4,7 @@
 
 云端由 GitHub Actions 定时调用（电脑关机也照跑），本地 Windows 计划任务只作手动/调试入口。
 休市日（周末、法定节假日）不推当天内容；定时任务延迟到次日凌晨时，送达的是最近一个
-已收盘交易日的完整面板（周末白天超过 16 小时不补发），不会在假期推旧数据。
+已收盘交易日的完整面板（周六白天仍可补发周五面板，周日不补发），不会在假期推旧数据。
 也可以手动：
     python run_daily.py                 # 正常跑（只推最近一个已收盘交易日，超过 16 小时不补发）
     python run_daily.py --force         # 强制跑，忽略交易日、时间、已推送限制
@@ -194,8 +194,10 @@ def main() -> int:
             cal_unknown = True
             log("交易日历不可用或未覆盖今天，无法提前判断是否交易日；刷新后按指数数据判断，判断不了就不推")
         else:
-            # 周末白天不补发周五的旧面板；工作日允许延迟到次日早上。
-            if now.weekday() >= 5 and hours_since_close(target, now) > PUSH_WINDOW_HOURS:
+            # 周六允许补发周五面板（GitHub 曾把周五班次拖到周六 10:21，旧 16h 窗口
+            # 直接把 12-11 的周五面板丢了）；周日仍不补发，避免周末推两天前的旧数据。
+            if now.weekday() >= 5 and not (
+                    now.weekday() == 5 and hours_since_close(target, now) <= MAX_CATCHUP_HOURS):
                 log(f"周末且最近交易日 {target} 收盘已 "
                     f"{hours_since_close(target, now):.1f} 小时，不补发")
                 return 0

@@ -270,16 +270,62 @@ def test_stale_weekend_run_skips_without_pushing(monkeypatch):
     class FakeDT:
         @staticmethod
         def now():
-            return real_datetime(2026, 11, 14, 9, 0)  # 周六早上 9 点，周五收盘已过 18 小时
+            return real_datetime(2026, 11, 15, 9, 0)  # 周日早上：周五面板已 42 小时，不补发
 
     pushed = []
     monkeypatch.setattr(run_daily, "datetime", FakeDT)
     monkeypatch.setattr(run_daily, "refresh_calendar", lambda: True)
+    monkeypatch.setattr(run_daily, "trading_days",
+                        lambda: {real_datetime(2026, 11, 13).date(),
+                                 real_datetime(2026, 11, 16).date()})
     monkeypatch.setattr(run_daily, "is_trading_day", lambda d: False)
     monkeypatch.setattr(run_daily, "log", lambda msg: None)
     monkeypatch.setattr(sys, "argv", ["run_daily.py"])
-    assert run_daily.main() == 0  # 超过 16 小时送达窗口，不补发周五的面板
+    assert run_daily.main() == 0  # 周日不补发周五的面板
     assert pushed == []
+
+
+def test_saturday_late_delivery_pushes_friday_panel(monkeypatch):
+    """2026-12-11 事故回归：GitHub 把周五的班次拖到周六 10:21，要补发周五面板。"""
+    import run_daily
+    import panel_data
+    import push_feishu
+    from datetime import date, datetime as real_datetime
+
+    class FakeDT:
+        @staticmethod
+        def now():
+            return real_datetime(2026, 12, 12, 10, 21)  # 周六上午，周五收盘已过 19 小时
+
+    class FakePanel:
+        @staticmethod
+        def refresh():
+            return []
+
+        @staticmethod
+        def run(**kwargs):
+            class P:
+                date = pd.Timestamp("2026-12-11")
+                headline = "test"
+                alerts = []
+            return P()
+
+    sent = []
+    monkeypatch.setattr(run_daily, "datetime", FakeDT)
+    monkeypatch.setattr(run_daily, "refresh_calendar", lambda: True)
+    monkeypatch.setattr(run_daily, "trading_days",
+                        lambda: {real_datetime(2026, 12, 10).date(),
+                                 real_datetime(2026, 12, 11).date(),
+                                 real_datetime(2026, 12, 14).date()})
+    monkeypatch.setattr(run_daily, "log", lambda msg: None)
+    monkeypatch.setitem(sys.modules, "panel", FakePanel)
+    monkeypatch.setattr(panel_data, "save_state", lambda pan: None)
+    monkeypatch.setattr(push_feishu, "already_pushed", lambda *a, **kw: False)
+    monkeypatch.setattr(push_feishu, "push_panel",
+                        lambda pan, **kw: sent.append(pan.date.date()) or "sent")
+    monkeypatch.setattr(sys, "argv", ["run_daily.py"])
+    assert run_daily.main() == 0
+    assert sent == [date(2026, 12, 11)]
 
 
 def test_overnight_delayed_run_pushes_last_completed_day(monkeypatch):
