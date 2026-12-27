@@ -84,11 +84,19 @@ jobs:
       - name: 刷新数据、生成面板并推送
         run: |
           if [ "${{ inputs.dry_run }}" = "true" ]; then
-            python run_daily.py --no-push
+            cmd="python run_daily.py --no-push"
           elif [ "${{ inputs.force }}" = "true" ]; then
-            python run_daily.py --force
+            cmd="python run_daily.py --force"
           else
-            python run_daily.py
+            cmd="python run_daily.py"
+          fi
+          # 实测这个仓库的 10 个 cron 班次每天只真正跑 1 次（GitHub 会丢掉延迟的班次），
+          # 当天唯一一次失败就没机会重试。偶发数据源失败 → 等 8 分钟同一次运行内重试一次；
+          # 推送标记 + 飞书 uuid 去重保证第一次成功时重跑不会重复发。
+          if ! $cmd; then
+            echo "第一次执行失败，8 分钟后重试一次"
+            sleep 480
+            $cmd
           fi
 
       - name: 保存推送标记和状态基线
