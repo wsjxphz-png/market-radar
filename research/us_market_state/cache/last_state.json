@@ -1,7 +1,7 @@
 {
   "spy": {
-    "stage": 5,
-    "label": "趋势确认"
+    "stage": 3,
+    "label": "止跌观察"
   },
   "qqq": {
     "stage": 3,
@@ -12,11 +12,11 @@
     "label": "止跌观察"
   },
   "kweb": {
-    "stage": 3,
-    "label": "止跌观察"
-  },
-  "fxi": {
     "stage": 2,
     "label": "深度下跌"
+  },
+  "fxi": {
+    "stage": 3,
+    "label": "止跌观察"
   }
 }
